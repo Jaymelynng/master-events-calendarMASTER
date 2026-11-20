@@ -21,7 +21,7 @@
 
 - **This area:** folder `JAYME PROJECTS\HUB -ACTIVE - master-events-calendar` · Supabase `xftiwouxpefchwoxxgpf` "MASTER EVENTS CALENDAR" · GitHub `Jaymelynng/master-events-calendarMASTER`. A separate area — its own folder, database and repo. Other areas (Command Center, ICLASS SUCKS, …) may be read for research only; never write into them from here, and never point this app at their databases. Known connections (checked 2026-10-13): the `monthly-events-email` skill and the Command Center's HubSpot email planning scripts READ this database's events/columns — so renaming a column here can break them.
 - **Gym facts for this app (names, slugs, logos, brand colors, managers, contacts) = this database's own `gyms` table.** Read it live: `select id, name from gyms`.
-- **This DB's codes for the merger gyms are AAG, EAG, PLG** (plus MGC), checked 2026-10-13. Other areas use other codes for the same gyms (AAR / EGF / PGN) — **querying this DB with AAR, EGF or PGN returns 0 rows.** Zero rows for one gym = wrong code, not an empty gym. Never "fix" the codes in this database without Jayme's word.
+- **This DB's codes for the merger gyms are AAG, EAG, PLG** (plus MGC), checked 2026-10-13. Other areas use other codes for the same gyms (AAR / EGF / PGN) — **querying this DB with AAR, EGF or PGN returns 0 rows.** Zero rows for one gym = wrong code, not an empty gym. Never "fix" the codes in this database without Jayme's word. Official codes (Kim, Teams 2026-11-20) = **AAG · EAG · PLG · MET**, so this database already matches for three; only Metro (stored MGC, read 2026-11-20) differs. Every database's codes: memory `gym-codes-merger-four-aag-eag-mgc-plg.md`.
 - **Never hardcode the gym count or codes** in code or docs.
 
 ---
