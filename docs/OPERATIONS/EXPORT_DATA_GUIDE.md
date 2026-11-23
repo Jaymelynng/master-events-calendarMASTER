@@ -1,6 +1,6 @@
 # 📤 Export & Copy
 
-**Last Updated:** November 7, 2026 (rebuilt)
+**Last Updated:** November 23, 2026 (Bucket, iClass Event Type and iClass Program filters folded into one Bucket list)
 **Files:** `src/components/EventsDashboard/ExportModal.js` (the window) · `src/lib/exportData.js` (every section + every way out) · `src/lib/eventRow.js` (the event columns, shared with the dashboard's "Copy what's shown")
 
 Rebuilt 2026-11-07. Jayme: *"the export needs to be totally redone to include everything we have just done and also i want the option that whatever is chosen to download can also be bulk copied"*. The guide that was here (Dec 2025) described the old window - presets, a Price column, a SPECIAL EVENT bucket - none of which exist now.
@@ -16,8 +16,8 @@ One screen, three steps left to right (dark shell, white page floating on it, th
 1. Calendar -> **Export**. Top bar: This month · Next month · Today on · Everything (first to last event date in the database) · or type From / To. Every event that *touches* the dates is in.
 2. **1 Filter** (left). Every filter shows a live count that follows the other filters, so a number is what you get by ticking it:
    - **Search event names**
-   - **Gyms** (all 14 always listed, even with 0) · **Bucket**
-   - **iClass Event Type** and **iClass Program**: type words (e.g. *school*) and press **Only these N** to keep every match at every gym (each gym spells them differently: SCHOOL YEAR CAMP - FULL DAY, School-Year Camp, ...). Hover a row for **only**.
+   - **Gyms** (every gym in the `gyms` table always listed, even with 0)
+   - **Bucket** - ONE list (2026-11-23; before, Bucket, iClass Event Type and iClass Program were three separate lists of the same events. Jayme: *"i donot udnerstand to export how and why awe need bucket, iclasse event type iClass Program to have to go and filter through?"*). Tick a bucket for all of it. The number button with ▸ opens that bucket to the iClass Event Types the gyms filed under it (from the Buckets tab), each with its own tick and count, so you can take part of a bucket (CAMP -> only SCHOOL YEAR CAMP - HALF DAY). A half-ticked bucket shows –. The search box finds bucket or iClass names: type *school* and press **Only these** to keep every match at every gym. Hover a row for **only**. **iClass Program is no longer a filter** (it was the gyms' own spellings again: SCHOOL YEAR CAMPS / School-Year Camps); it is still an export column.
    - **Spots**: Open / Almost full (3 or fewer) / FULL / No count · **Live on the portal**: Live (on by default) / Not live yet (camps built in iClass but not on the portal).
    - **All / None** on every filter, **Clear all** at the top. After typing in a list's search box: **Only these N** (keep just the matches), **+ Add these** (tick every match), **− Drop these** (untick every match, e.g. type *care* to drop every care type at once). Every value comes from the data (the setup read first, else what the sync saved) - nothing typed in the code.
    - Bulk added 2026-11-08. Jayme: *"each section i have to click or unclick one at a time absolutely nothing bulk action about that"*. Also: **All / None** in front of the section tabs, **All columns / None** and a box on each column group (Event, Spots & sign-up, ...) to tick or untick the whole group.
@@ -51,7 +51,7 @@ Bulk buttons tested on the test copy 2026-11-08 (November 2026, 123 events = 102
 ## The event columns
 
 - **Event:** Gym · Gym Name · Bucket · Event · Start · End · Day · Hours · Ages · Description · Description Status · Link
-- **Spots & sign-up:** Spots Left (the fullest day, same as the calendar) · Spots by Day · Status (FULL / Almost full ≤3 / Open) · Max Kids · Sign-up (Per day / Whole camp only; blank for a one-day event) · Registration Opens · Registration Closes
+- **Spots & sign-up:** Spots Left (the fullest day, same as the calendar) · **Signed Up by Day** (added 2026-11-23: kids signed up each day of that day's max, e.g. "Mon 11/23: 30 of 30 (4 waitlist)"; the day's max is the gym's own per-day max from the camp schedule when set - 122 of 953 camps at 8 gyms have one that differs from the camp max - else the camp max; matched to Jayme's TIG roster recording: Mon 30 + 4 waitlist, Tue 29 + 4) · Spots Left by Day · Status (FULL / Almost full ≤3 / Open) · Max Kids · Sign-up (Per day / Whole camp only; blank for a one-day event) · Registration Opens · Registration Closes
 - **Live on the portal:** Live on Portal · Why Not Live · Show on Web · Online Registration
 - **Price:** Price Table · Prices · Due at Sign-up
 - **Where it lives in iClass:** iClass Event Type (an appointment shows its service) · iClass Program · Charge Category (says EXPIRED with the date when it is) · iClass Setup Read (date, or "not read")

@@ -54,13 +54,21 @@ export async function fetchDayCounts(events) {
   const map = {};
   for (let i = 0; i < ids.length; i += 300) {
     const { data, error } = await supabase.from('iclass_camp_setup')
-      .select('gym_id, camp_id, occupancy')
+      .select('gym_id, camp_id, occupancy, schedule:raw->schedule')
       .in('gym_id', gyms).in('camp_id', ids.slice(i, i + 300))
       .order('gym_id').order('camp_id')
       .range(0, 999);
     if (error) throw new Error(error.message);
     (data || []).forEach((r) => {
-      if (Array.isArray(r.occupancy) && r.occupancy.length) map[`${r.gym_id}:${r.camp_id}`] = r.occupancy;
+      if (!Array.isArray(r.occupancy) || !r.occupancy.length) return;
+      // Each day's own max (iClass schedule -> maxStudents, tied to the day by its block date). Gyms can set a
+      // day higher or lower than the camp's max (read 2026-11-23: 122 of 953 camps, 8 gyms - TIG 641 = camp
+      // max 16, days 30 / 30 / 20). null = the day has none of its own -> the camp max applies.
+      const dayMax = {};
+      (Array.isArray(r.schedule) ? r.schedule : []).forEach((s) => (s.blocks || []).forEach((b) => {
+        if (b.date && s.maxStudents != null) dayMax[b.date] = s.maxStudents;
+      }));
+      map[`${r.gym_id}:${r.camp_id}`] = r.occupancy.map((d) => ({ ...d, dayMax: dayMax[d.sqlDate] ?? null }));
     });
   }
   return map;
@@ -81,6 +89,21 @@ export function spotsOf(e, dayCounts) {
   if (e.has_openings === false) return { left: 0, byDay: '', source: 'portal' };
   if (e.openings === null || e.openings === undefined) return { left: null, byDay: '', source: '' };
   return { left: Number(e.openings), byDay: '', source: 'portal (day 1 only)' };
+}
+
+// Kids signed up each day vs that day's max: "Mon 11/23: 30 of 30 (4 waitlist)". iClass's own per-day numbers
+// from the signed-in setup read (occupancy: occ = signed up, pending, occwait = waitlist; the day's max from
+// the camp schedule, else the camp max). Jayme 2026-11-23: per-day sign-ups vs max were the reason for the
+// Railway setup read. Checked against her TIG roster recording 2026-11-23: Mon ACTIVE 30 + WAIT 4, Tue 29 + 4.
+// Pending / waitlist show only when above 0. No setup read for this camp = blank, never a guess.
+export function signedUpByDay(e, dayCounts, campMax) {
+  const days = (dayCounts || {})[`${e.gym_id}:${iclassCampId(e)}`];
+  if (!Array.isArray(days) || !days.length) return '';
+  return [...days].sort((a, b) => String(a.sqlDate).localeCompare(String(b.sqlDate))).map((d) => {
+    const max = d.dayMax ?? (campMax === '' ? null : campMax);
+    const extra = [Number(d.pending) > 0 && `${d.pending} pending`, Number(d.occwait) > 0 && `${d.occwait} waitlist`].filter(Boolean);
+    return `${dowOf(d.sqlDate)} ${mdy(d.sqlDate).replace(/\/\d{4}$/, '')}: ${Number(d.occ || 0)}${max != null ? ` of ${max}` : ''}${extra.length ? ` (${extra.join(', ')})` : ''}`;
+  }).join(' | ');
 }
 
 // FULL / Almost full (3 or fewer) / Open, from spotsOf; '' when no count was read. Shared by the Status
@@ -204,7 +227,8 @@ export const EVENT_COLUMNS = [
   { group: 'Event', key: 'link', label: 'Link', get: (e) => e.event_url || '' },
 
   { group: 'Spots & sign-up', key: 'spots', label: 'Spots Left', get: (e, c) => { const s = spotsOf(e, c.dayCounts); return s.left === null ? '' : s.left; } },
-  { group: 'Spots & sign-up', key: 'spots_by_day', label: 'Spots by Day', get: (e, c) => spotsOf(e, c.dayCounts).byDay },
+  { group: 'Spots & sign-up', key: 'signed_up_by_day', label: 'Signed Up by Day', get: (e, c) => signedUpByDay(e, c.dayCounts, setupOf(e, c.extras)?.maxKids) },
+  { group: 'Spots & sign-up', key: 'spots_by_day', label: 'Spots Left by Day', get: (e, c) => spotsOf(e, c.dayCounts).byDay },
   { group: 'Spots & sign-up', key: 'status', label: 'Status', get: (e, c) => statusOf(e, c.dayCounts) },
   { group: 'Spots & sign-up', key: 'max_kids', label: 'Max Kids', get: (e, c) => setupOf(e, c.extras)?.maxKids ?? '' },
   // per day vs whole camp only means something when the event runs more than one day (blank for a one-day event)

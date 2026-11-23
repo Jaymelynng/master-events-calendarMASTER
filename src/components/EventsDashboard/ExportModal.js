@@ -7,9 +7,15 @@
 // words zero visual communication everything's off center ... there's no way i can export school year camps
 // only? or specific programs?"
 //
+// What she DOES here: pick which events (a kind of event - "school year camps only", "KNO only" - at some or all
+// gyms, for some dates), look at them, then copy or download them.
 // - FILTER (left): every way the data can be sliced, each with live counts that follow the other filters:
-//   gyms, bucket, iClass Event Type (search "school" -> "Only these" ticks every school-year type at every gym),
-//   iClass Program, spots, live on the portal or not. Every value comes from the data - nothing typed here.
+//   gyms, bucket, spots, live on the portal or not. Every value comes from the data - nothing typed here.
+//   BUCKET IS ONE LIST (2026-11-23, Jayme: "i donot udnerstand to export how and why awe need bucket, iclasse event
+//   type iClass Program to have to go and filter through?"): each bucket opens (▸) to the iClass Event Types the
+//   gyms filed under it, so part of a bucket can be picked (CAMP -> only SCHOOL YEAR CAMP - HALF DAY). The search
+//   box finds bucket or iClass names ("school" -> Only these). iClass Program is no longer a filter - it was the
+//   gyms' spellings of the same thing again; it stays an export column.
 // - SEE IT (middle): the count, the filters in play as chips, then the events as cards grouped by gym in the
 //   gym's own colors. "Columns" shows exactly what the file / copy will hold. The other sections are tabs.
 // - TAKE IT (right): the columns, the format, Copy, Download.
@@ -23,7 +29,7 @@ import { isErrorAcknowledgedAnywhere } from '../../lib/validationHelpers';
 import { eventsApi } from '../../lib/api';
 import {
   EVENT_COLUMNS, COLUMN_GROUPS, DEFAULT_COPY_COLUMNS, setupOf, spotsOf, statusOf,
-  eventTypeOf, programOf, hoursOf, agesOf, sortEvents,
+  eventTypeOf, hoursOf, agesOf, sortEvents,
 } from '../../lib/eventRow';
 import { fetchNotLiveRows, toNotLiveEvents } from '../../lib/iclassCamp';
 import {
@@ -44,7 +50,7 @@ const save = (key, v) => { try { localStorage.setItem(key, JSON.stringify(v)); }
 // Column sets: one tap sets the Events columns; change any column after.
 const COLUMN_SETS = [
   { key: 'basics', label: 'Basics', columns: DEFAULT_COPY_COLUMNS },
-  { key: 'spots', label: 'Spots', columns: ['gym', 'bucket', 'title', 'start', 'end', 'spots', 'spots_by_day', 'status', 'max_kids', 'signup', 'reg_open', 'reg_close', 'link'] },
+  { key: 'spots', label: 'Spots', columns: ['gym', 'bucket', 'title', 'start', 'end', 'spots', 'signed_up_by_day', 'spots_by_day', 'status', 'max_kids', 'signup', 'reg_open', 'reg_close', 'link'] },
   { key: 'prices', label: 'Prices', columns: ['gym', 'bucket', 'title', 'start', 'end', 'category', 'price_table', 'prices', 'due_at_signup', 'link'] },
   { key: 'live', label: 'Live?', columns: ['gym', 'bucket', 'title', 'start', 'end', 'live', 'why_not_live', 'show_on_web', 'registration_on', 'reg_open', 'reg_close', 'link'] },
   { key: 'iclass', label: 'iClass setup', columns: ['gym', 'bucket', 'title', 'start', 'end', 'category', 'program', 'charge_category', 'price_table', 'setup_read', 'link'] },
@@ -77,15 +83,18 @@ const SPOT_STYLE = {
 };
 
 // The filters. value(e, x) = the event's value for that filter; x = { extras, dayCounts }.
+// 'kind' = bucket + the iClass Event Type inside it, kept as a pair: the same iClass name can sit in two buckets
+// at two gyms, so ticking it under one bucket must not tick it under the other.
+const KSEP = '||';
+const kindOf = (bucket, etype) => `${bucket}${KSEP}${etype}`;
+const splitKind = (v) => { const i = v.indexOf(KSEP); return [v.slice(0, i), v.slice(i + KSEP.length)]; };
 const FACETS = [
   { key: 'gym', label: 'Gyms', value: (e) => e.gym_id },
-  { key: 'bucket', label: 'Bucket', value: (e) => e.type || '(none)' },
-  { key: 'etype', label: 'iClass Event Type', search: true, value: (e, x) => eventTypeOf(e, x.extras) || '(not read)' },
-  { key: 'program', label: 'iClass Program', search: true, value: (e, x) => programOf(e, x.extras) || '(no program)' },
+  { key: 'kind', label: 'Bucket', value: (e, x) => kindOf(e.type || '(none)', eventTypeOf(e, x.extras) || '(type not read)') },
   { key: 'spots', label: 'Spots', value: (e, x) => statusOf(e, x.dayCounts) || 'No count' },
   { key: 'live', label: 'Live on the portal', value: (e) => (e.not_on_portal ? 'Not live yet' : 'Live') },
 ];
-const NO_FILTER = { gym: null, bucket: null, etype: null, program: null, spots: null, live: ['Live'] };
+const NO_FILTER = { gym: null, kind: null, spots: null, live: ['Live'] };
 
 export default function ExportModal({ onClose, gyms, monthlyRequirements, currentMonth, currentYear, acknowledgedPatterns = [] }) {
   // ---------------------------------------------------------------- picks
@@ -94,6 +103,7 @@ export default function ExportModal({ onClose, gyms, monthlyRequirements, curren
   const [filters, setFilters] = useState(NO_FILTER);   // facet key -> null (everything) or the values kept
   const [search, setSearch] = useState('');             // words in the event name
   const [facetSearch, setFacetSearch] = useState({});   // facet key -> typed words
+  const [openBuckets, setOpenBuckets] = useState([]);   // buckets opened to show their iClass Event Types
   const [eventTypes, setEventTypes] = useState([]);     // buckets, in the event_types table's order
   const [sections, setSections] = useState(() => load('export_sections', ['events']));
   const [dropped, setDropped] = useState(() => load('export_columns_dropped', []));
@@ -194,12 +204,14 @@ export default function ExportModal({ onClose, gyms, monthlyRequirements, curren
     FACETS.forEach((f) => {
       const all = {};
       if (f.key === 'gym') gyms.forEach((g) => { all[g.id] = 0; });          // every gym shows, even with 0 events
-      if (f.key === 'bucket') eventTypes.forEach((t) => { all[t] = 0; });    // every bucket shows
       pool.forEach((e) => { const v = f.value(e, x); all[v] = all[v] || 0; });
       pool.filter((e) => passes(e, f.key)).forEach((e) => { const v = f.value(e, x); all[v] += 1; });
       let values = Object.keys(all);
       if (f.key === 'gym') values = gyms.map((g) => g.id).filter((id) => id in all).concat(values.filter((v) => !gyms.some((g) => g.id === v)));
-      else if (f.key === 'bucket') values = eventTypes.filter((t) => t in all).concat(values.filter((v) => !eventTypes.includes(v)));
+      else if (f.key === 'kind') {   // buckets in the Buckets list's order, then the iClass names inside each by count
+        const rank = (v) => { const i = eventTypes.indexOf(splitKind(v)[0]); return i < 0 ? eventTypes.length : i; };
+        values.sort((a, b) => (rank(a) - rank(b)) || splitKind(a)[0].localeCompare(splitKind(b)[0]) || (all[b] - all[a]) || a.localeCompare(b));
+      }
       else if (f.key === 'spots') values = ['Open', 'Almost full', 'FULL', 'No count'].filter((v) => v in all);
       else if (f.key === 'live') values = ['Live', 'Not live yet'].filter((v) => v in all);
       else values.sort((a, b) => (all[b] - all[a]) || a.localeCompare(b));
@@ -292,6 +304,13 @@ export default function ExportModal({ onClose, gyms, monthlyRequirements, curren
   FACETS.forEach((f) => {
     const kept = filters[f.key];
     if (!kept || JSON.stringify(kept) === JSON.stringify(NO_FILTER[f.key])) return;
+    if (f.key === 'kind') {   // "CAMP" when the whole bucket is in, "CAMP: <iClass names>" when only part of it is
+      const groups = {};
+      (facetData.kind?.values || []).forEach((v) => { const [b, t] = splitKind(v); (groups[b] = groups[b] || { all: [], on: [] }).all.push(t); if (kept.includes(v)) groups[b].on.push(t); });
+      const parts = Object.entries(groups).filter(([, g]) => g.on.length).map(([b, g]) => (g.on.length === g.all.length ? b : `${b}: ${g.on.join(', ')}`));
+      chips.push({ key: f.key, text: `${f.label}: ${parts.length ? parts.join(' · ') : 'none'}` });
+      return;
+    }
     chips.push({ key: f.key, text: `${f.label}: ${kept.length ? kept.join(', ') : 'none'}` });
   });
   if (words) chips.push({ key: 'search', text: `Name has "${search.trim()}"` });
@@ -341,10 +360,97 @@ export default function ExportModal({ onClose, gyms, monthlyRequirements, curren
   // ---------------------------------------------------------------- pieces
   const gymOf = (id) => gyms.find((g) => g.id === id);
   const colorOf = (id) => (gymOf(id)?.brand_colors || [])[0] || C.accent;
-  const checkbox = (on) => (
+  const checkbox = (on, part) => (
     <span className="w-[18px] h-[18px] rounded-[5px] flex items-center justify-center text-[12px] font-black flex-shrink-0"
-      style={{ background: on ? C.accent : '#fff', color: '#fff', border: `2px solid ${on ? C.accent : '#b9aaad'}` }}>{on ? '✓' : ''}</span>
+      style={{ background: on || part ? C.accent : '#fff', color: '#fff', border: `2px solid ${on || part ? C.accent : '#b9aaad'}` }}>{on ? '✓' : part ? '–' : ''}</span>
   );
+
+  // BUCKET: one list. Each bucket opens to the iClass Event Types the gyms filed under it.
+  const kindCard = (f, d) => {
+    const q = (facetSearch.kind || '').trim().toLowerCase();
+    const kidsOf = {};
+    d.values.forEach((v) => { const b = splitKind(v)[0]; (kidsOf[b] = kidsOf[b] || []).push(v); });
+    const buckets = eventTypes.concat(Object.keys(kidsOf).filter((b) => !eventTypes.includes(b)));
+    const rows = buckets.map((b) => {
+      const kids = kidsOf[b] || [];
+      const nameHit = q && b.toLowerCase().includes(q);
+      const shownKids = !q || nameHit ? kids : kids.filter((v) => splitKind(v)[1].toLowerCase().includes(q));
+      const onKids = kids.filter((v) => isOn('kind', v));
+      return { b, kids, shownKids, onKids, hidden: q && !nameHit && !shownKids.length, open: q ? true : openBuckets.includes(b),
+        n: kids.reduce((s, v) => s + (d.counts[v] || 0), 0) };
+    });
+    const matches = q ? rows.flatMap((r) => (r.hidden ? [] : r.shownKids)) : [];
+    const bucketsOn = rows.filter((r) => (r.kids.length ? r.onKids.length > 0 : filters.kind === null)).length;
+    const toggleBucket = (r) => { if (!r.kids.length) return; if (r.onKids.length === r.kids.length) dropValues('kind', r.kids); else addValues('kind', r.kids); };
+    const toggleOpen = (b) => setOpenBuckets((p) => (p.includes(b) ? p.filter((y) => y !== b) : [...p, b]));
+
+    return (
+      <div key={f.key} className="rounded-xl p-3" style={{ background: C.card, boxShadow: LIFT }}>
+        {facetHead(f, `${bucketsOn} of ${buckets.length}`)}
+        <input value={facetSearch.kind || ''} onChange={(e) => setFacetSearch((p) => ({ ...p, kind: e.target.value }))}
+          placeholder="Find: school year, half day, clinic…"
+          className="w-full text-[13px] px-2.5 py-1.5 mb-1.5 rounded-lg outline-none" style={{ background: C.tint, color: C.ink, border: `1.5px solid ${C.line}` }} />
+        {q && matches.length > 0 && (
+          <div className="flex gap-1 mb-1.5">
+            <button type="button" onClick={() => onlyValues('kind', matches)} title="Keep only the matches"
+              className="flex-1 text-[12px] font-black px-2 py-1.5 rounded-lg text-white cursor-pointer hover:brightness-110" style={{ background: C.accent }}>Only these</button>
+            <button type="button" onClick={() => addValues('kind', matches)} title="Tick every match, keep the rest as they are"
+              className="flex-1 text-[12px] font-black px-2 py-1.5 rounded-lg cursor-pointer hover:brightness-95" style={{ background: C.tint, color: C.accent, border: `1.5px solid ${C.accent}` }}>+ Add these</button>
+            <button type="button" onClick={() => dropValues('kind', matches)} title="Untick every match, keep the rest as they are"
+              className="flex-1 text-[12px] font-black px-2 py-1.5 rounded-lg cursor-pointer hover:brightness-95" style={{ background: C.tint, color: C.accent, border: `1.5px solid ${C.accent}` }}>− Drop these</button>
+          </div>
+        )}
+        <div className="space-y-0.5">
+          {rows.filter((r) => !r.hidden).map((r) => {
+            const all = r.kids.length > 0 && r.onKids.length === r.kids.length;
+            const part = r.onKids.length > 0 && !all;
+            return (
+              <div key={r.b}>
+                <div className="group flex items-center gap-2 rounded-md px-1.5 py-1 hover:bg-[#f6eff0]" style={{ opacity: r.kids.length ? 1 : 0.45 }}>
+                  <button type="button" onClick={() => toggleBucket(r)} disabled={!r.kids.length} className="flex items-center gap-2 flex-1 min-w-0 text-left cursor-pointer disabled:cursor-default">
+                    {checkbox(all || (!r.kids.length && filters.kind === null), part)}
+                    <span className="text-[13px] font-bold leading-tight break-words min-w-0" style={{ color: C.ink }} title={r.b}>{r.b}</span>
+                  </button>
+                  {r.kids.length > 0 && <button type="button" onClick={() => onlyValues('kind', r.kids)} className="hidden group-hover:inline text-[11px] font-black px-1.5 py-0.5 rounded cursor-pointer" style={{ color: C.accent, background: C.tint }}>only</button>}
+                  <span className="text-[13px] font-bold w-8 text-right flex-shrink-0" style={{ color: C.soft }}>{r.n}</span>
+                  {r.kids.length > 0 ? (
+                    <button type="button" onClick={() => toggleOpen(r.b)} disabled={!!q} title={`${r.open ? 'Close' : 'Open'} ${r.b} to pick its iClass Event Types one by one`}
+                      className="flex items-center gap-1 text-[11px] font-black pl-1.5 pr-1 py-0.5 rounded-md cursor-pointer flex-shrink-0 hover:brightness-95 disabled:cursor-default"
+                      style={{ background: r.open ? C.accent : C.tint, color: r.open ? '#fff' : C.accent }}>
+                      {r.kids.length}
+                      <span className="inline-block transition-transform duration-200" style={{ transform: r.open ? 'rotate(90deg)' : 'none' }}>▸</span>
+                    </button>
+                  ) : <span className="w-[34px] flex-shrink-0" />}
+                </div>
+                {r.kids.length > 0 && (
+                  <div style={{ display: 'grid', gridTemplateRows: r.open ? '1fr' : '0fr', transition: 'grid-template-rows .22s ease' }}>
+                    <div className="overflow-hidden">
+                      <div className="ml-[15px] pl-2.5 my-0.5 space-y-0.5" style={{ borderLeft: `2px solid ${C.line}` }}>
+                        {r.shownKids.map((v) => {
+                          const t = splitKind(v)[1]; const on = isOn('kind', v); const n = d.counts[v] || 0;
+                          return (
+                            <div key={v} className="group flex items-center gap-2 rounded-md px-1.5 py-0.5 hover:bg-[#f6eff0]" style={{ opacity: n === 0 && !on ? 0.45 : 1 }}>
+                              <button type="button" onClick={() => toggleValue('kind', v)} className="flex items-center gap-2 flex-1 min-w-0 text-left cursor-pointer">
+                                {checkbox(on)}
+                                <span className="text-[12px] font-semibold leading-tight break-words min-w-0" style={{ color: C.ink }} title={`iClass Event Type: ${t}`}>{t}</span>
+                              </button>
+                              <button type="button" onClick={() => onlyValues('kind', [v])} className="hidden group-hover:inline text-[11px] font-black px-1.5 py-0.5 rounded cursor-pointer" style={{ color: C.accent, background: C.tint }}>only</button>
+                              <span className="text-[12px] font-bold w-8 text-right flex-shrink-0" style={{ color: C.soft }}>{n}</span>
+                            </div>
+                          );
+                        })}
+                      </div>
+                    </div>
+                  </div>
+                )}
+              </div>
+            );
+          })}
+          {q && !matches.length && <div className="text-[13px] px-1.5 py-1" style={{ color: C.soft }}>Nothing matches "{facetSearch.kind}"</div>}
+        </div>
+      </div>
+    );
+  };
 
   const facetCard = (f) => {
     const d = facetData[f.key] || { values: [], counts: {} };
@@ -353,6 +459,8 @@ export default function ExportModal({ onClose, gyms, monthlyRequirements, curren
     const q = (facetSearch[f.key] || '').trim().toLowerCase();
     const shown = q ? d.values.filter((v) => v.toLowerCase().includes(q)) : d.values;
     const keptCount = kept ? kept.length : d.values.length;
+
+    if (f.key === 'kind') return kindCard(f, d);
 
     if (f.key === 'gym') {
       return (
