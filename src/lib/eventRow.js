@@ -98,13 +98,14 @@ export function spotsOf(e, dayCounts) {
 // the camp schedule, else the camp max). Jayme 2026-11-23: per-day sign-ups vs max were the reason for the
 // Railway setup read. Checked against her TIG roster recording 2026-11-23: Mon ACTIVE 30 + WAIT 4, Tue 29 + 4.
 // Pending / waitlist show only when above 0. No setup read for this camp = blank, never a guess.
+// Per day -> every day; Whole camp only / One day -> one line for the camp (campRowsOf).
 export function signedUpByDay(e, dayCounts, campMax) {
   const days = (dayCounts || {})[`${e.gym_id}:${iclassCampId(e)}`];
   if (!Array.isArray(days) || !days.length) return '';
-  return [...days].sort((a, b) => String(a.sqlDate).localeCompare(String(b.sqlDate))).map((d) => {
-    const max = d.dayMax ?? (campMax === '' ? null : campMax);
-    const extra = [Number(d.pending) > 0 && `${d.pending} pending`, Number(d.occwait) > 0 && `${d.occwait} waitlist`].filter(Boolean);
-    return `${dowOf(d.sqlDate)} ${mdy(d.sqlDate).replace(/\/\d{4}$/, '')}: ${Number(d.occ || 0)}${max != null ? ` of ${max}` : ''}${extra.length ? ` (${extra.join(', ')})` : ''}`;
+  return campRowsOf(e, dayCounts, campMax, signupTypeOf(e, dayCounts)).map((r) => {
+    const extra = [Number(r.pending) > 0 && `${r.pending} pending`, Number(r.waitList) > 0 && `${r.waitList} waitlist`].filter(Boolean);
+    const label = r.day.startsWith('All ') ? r.day : `${r.day} ${String(r.date).replace(/\/\d{4}$/, '')}`;
+    return `${label}: ${r.active}${r.max !== '' ? ` of ${r.max}` : ''}${extra.length ? ` (${extra.join(', ')})` : ''}`;
   }).join(' | ');
 }
 
@@ -131,6 +132,35 @@ export function campDaysOf(e, dayCounts, campMax) {
     requests: Number(d.requests || 0), waitList: Number(d.occwait || 0),
     max: d.dayMax ?? (campMax === '' || campMax == null ? '' : campMax),
   }));
+}
+
+// The rows an event gets, by how parents sign up (Jayme 2026-11-23: "if a gym's camp does not allow single
+// day signups there is no daily to scan"):
+//   Per day          -> one row per day, iClass's own day grid
+//   Whole camp only  -> ONE row for the camp (the fullest day's numbers); if iClass's days still differ,
+//   One day             `note` lists each day so nothing is hidden
+//   no day grid      -> ONE row: an iClass appointment has no camp day grid (max only, sign-ups not read);
+//                       a camp with no setup read says so. Never a guessed number.
+export function campRowsOf(e, dayCounts, campMax, signup) {
+  const days = campDaysOf(e, dayCounts, campMax);
+  const max0 = campMax === '' || campMax == null ? '' : campMax;
+  if (!days.length) {
+    const note = iclassAppointmentId(e)
+      ? 'iClass appointment - no camp day grid; sign-up count not read'
+      : 'No day numbers read from iClass for this camp';
+    return [{ day: '', date: mdy(e.start_date || e.date), start: '', active: '', max: max0, openings: e.openings ?? '', pending: '', requests: '', waitList: '', note }];
+  }
+  if (signup === 'Per day') return days.map((d) => ({ ...d, note: '' }));
+  const pick = (k, fn) => fn(...days.map((d) => (d[k] === '' ? -Infinity : Number(d[k]))));
+  const differ = new Set(days.map((d) => d.active)).size > 1;
+  return [{
+    day: days.length === 1 ? days[0].day : `All ${days.length} days`,
+    date: days.length === 1 ? days[0].date : `${days[0].date} - ${days[days.length - 1].date}`,
+    start: days[0].start,
+    active: pick('active', Math.max), max: days.some((d) => d.max !== '') ? pick('max', Math.max) : '',
+    openings: pick('openings', Math.min), pending: pick('pending', Math.max), requests: pick('requests', Math.max), waitList: pick('waitList', Math.max),
+    note: differ ? `iClass days differ: ${days.map((d) => `${d.day} ${d.active}`).join(' · ')}` : '',
+  }];
 }
 
 // FULL / Almost full (3 or fewer) / Open, from spotsOf; '' when no count was read. Shared by the Status

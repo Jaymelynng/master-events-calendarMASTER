@@ -20,7 +20,7 @@ import { supabase } from './supabase';
 import { iclassCampId } from './iclassCamp';
 import {
   buildEventRows, fetchDayCounts, formatPrices, iclassAppointmentId, setupOf, tableHTML,
-  campDaysOf, signupTypeOf,
+  campRowsOf, signupTypeOf,
 } from './eventRow';
 
 const ymd = (v) => (v ? String(v).split('T')[0] : '');
@@ -113,21 +113,23 @@ function eventsSection(ctx) {
 // Active · Openings · Pending · Request · Wait List) plus how parents sign up and that day's max.
 // Jayme 2026-11-23: "if they can sign up daily i want each day to show the number of spots left so the number
 // of kids enrolled vs the max per day". iClass camps have no minimum-kids setting - only a max.
+// Every event is in the table: Per day = a row per day; Whole camp only / One day = one row; no day grid
+// (an iClass appointment, or a camp never read) = one row whose Note says why.
 function campDaysSection(ctx) {
   const rows = [];
-  let notRead = 0;
+  const count = {};
   ctx.events.forEach((e) => {
-    const days = campDaysOf(e, ctx.dayCounts, setupOf(e, ctx.extras)?.maxKids);
-    if (!days.length) { notRead += 1; return; }
     const signup = signupTypeOf(e, ctx.dayCounts);
-    days.forEach((d) => rows.push([e.gym_id, ctx.gymName(e.gym_id), e.title || '', signup, d.day, d.date, d.start,
-      d.active, d.max, d.openings, d.pending, d.requests, d.waitList, e.event_url || '']));
+    count[signup] = (count[signup] || 0) + 1;
+    campRowsOf(e, ctx.dayCounts, setupOf(e, ctx.extras)?.maxKids, signup).forEach((d) => rows.push([
+      e.gym_id, ctx.gymName(e.gym_id), e.title || '', signup, d.day, d.date, d.start,
+      d.active, d.max, d.openings, d.pending, d.requests, d.waitList, d.note, e.event_url || '']));
   });
   return {
     key: 'camp_days', title: 'Camp days',
-    note: notRead ? `${notRead} event${notRead === 1 ? ' has' : 's have'} no day-by-day numbers read from iClass yet (not in this table).` : '',
+    note: `Per day = a row for each day. Whole camp only and One day = one row. ${Object.entries(count).map(([k, n]) => `${k}: ${n}`).join(' · ')}`,
     columns: [col('Gym'), col('Gym Name'), col('Event'), col('Sign-up'), col('Day'), col('Date'), col('Start Time'),
-      col('Active'), col('Max That Day', 'day_max'), col('Openings'), col('Pending'), col('Request'), col('Wait List'), col('Link', 'link')],
+      col('Active'), col('Max', 'day_max'), col('Openings'), col('Pending'), col('Request'), col('Wait List'), col('Note'), col('Link', 'link')],
     rows,
   };
 }
