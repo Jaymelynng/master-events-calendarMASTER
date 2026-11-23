@@ -29,7 +29,7 @@ import { isErrorAcknowledgedAnywhere } from '../../lib/validationHelpers';
 import { eventsApi } from '../../lib/api';
 import {
   EVENT_COLUMNS, COLUMN_GROUPS, DEFAULT_COPY_COLUMNS, setupOf, spotsOf, statusOf,
-  eventTypeOf, hoursOf, agesOf, sortEvents,
+  eventTypeOf, hoursOf, agesOf, sortEvents, signupTypeOf,
 } from '../../lib/eventRow';
 import { fetchNotLiveRows, toNotLiveEvents } from '../../lib/iclassCamp';
 import {
@@ -573,7 +573,7 @@ export default function ExportModal({ onClose, gyms, monthlyRequirements, curren
     const endMon = end && end !== start && Number(end.split('-')[1]) !== m ? MON[Number(end.split('-')[1]) - 1] : '';
     const sp = spotsOf(e, x.dayCounts); const st = statusOf(e, x.dayCounts) || 'No count'; const ss = SPOT_STYLE[st];
     const etype = eventTypeOf(e, x.extras);
-    const facts = [etype || e.type, agesOf(e) && `Ages ${agesOf(e)}`, hoursOf(e).split(' | ')[0]].filter(Boolean);
+    const facts = [etype || e.type, signupTypeOf(e, x.dayCounts), agesOf(e) && `Ages ${agesOf(e)}`, hoursOf(e).split(' | ')[0]].filter(Boolean);
     return (
       <div key={e.id} className="flex items-stretch gap-3 rounded-xl p-2.5"
         style={{ background: C.card, boxShadow: LIFT, opacity: e.not_on_portal ? 0.62 : 1, border: e.not_on_portal ? `1.5px dashed ${C.soft}` : '1.5px solid transparent' }}>

@@ -54,7 +54,7 @@ export async function fetchDayCounts(events) {
   const map = {};
   for (let i = 0; i < ids.length; i += 300) {
     const { data, error } = await supabase.from('iclass_camp_setup')
-      .select('gym_id, camp_id, occupancy, schedule:raw->schedule')
+      .select('gym_id, camp_id, occupancy, schedule:raw->schedule, per_day:raw->allowParentsToChooseDays')
       .in('gym_id', gyms).in('camp_id', ids.slice(i, i + 300))
       .order('gym_id').order('camp_id')
       .range(0, 999);
@@ -68,7 +68,9 @@ export async function fetchDayCounts(events) {
       (Array.isArray(r.schedule) ? r.schedule : []).forEach((s) => (s.blocks || []).forEach((b) => {
         if (b.date && s.maxStudents != null) dayMax[b.date] = s.maxStudents;
       }));
-      map[`${r.gym_id}:${r.camp_id}`] = r.occupancy.map((d) => ({ ...d, dayMax: dayMax[d.sqlDate] ?? null }));
+      // perDay = the camp's own "parents can choose days" setting (iClass allowParentsToChooseDays)
+      const perDay = typeof r.per_day === 'boolean' ? r.per_day : null;
+      map[`${r.gym_id}:${r.camp_id}`] = r.occupancy.map((d) => ({ ...d, dayMax: dayMax[d.sqlDate] ?? null, perDay }));
     });
   }
   return map;
@@ -104,6 +106,31 @@ export function signedUpByDay(e, dayCounts, campMax) {
     const extra = [Number(d.pending) > 0 && `${d.pending} pending`, Number(d.occwait) > 0 && `${d.occwait} waitlist`].filter(Boolean);
     return `${dowOf(d.sqlDate)} ${mdy(d.sqlDate).replace(/\/\d{4}$/, '')}: ${Number(d.occ || 0)}${max != null ? ` of ${max}` : ''}${extra.length ? ` (${extra.join(', ')})` : ''}`;
   }).join(' | ');
+}
+
+// Can parents sign up for single days? Every event gets an answer (Jayme 2026-11-23: "i want all events to be
+// identified if they can sign up daily or not"): One day · Per day · Whole camp only · Not read.
+// Source: the camp's own iClass setting from the signed-in setup read first, else what the sync saved.
+export function signupTypeOf(e, dayCounts) {
+  const days = (dayCounts || {})[`${e.gym_id}:${iclassCampId(e)}`];
+  const s = ymd(e.start_date || e.date); const en = ymd(e.end_date);
+  if (Array.isArray(days) ? days.length === 1 : (!en || en === s)) return 'One day';
+  const perDay = Array.isArray(days) && days.length && typeof days[0].perDay === 'boolean' ? days[0].perDay : e.allow_choose_days;
+  return perDay === true ? 'Per day' : perDay === false ? 'Whole camp only' : 'Not read';
+}
+
+// Every day of a camp the way iClass's own day grid shows it: Day · Date · Start Time · Active · Openings ·
+// Pending · Request · Wait List, plus that day's max (the day's own, else the camp's). [] = not read.
+const clock = (secs) => { if (secs == null || secs === '') return ''; const m = Math.round(Number(secs) / 60); const h = Math.floor(m / 60) % 24; return `${h % 12 || 12}:${String(m % 60).padStart(2, '0')} ${h < 12 ? 'AM' : 'PM'}`; };
+export function campDaysOf(e, dayCounts, campMax) {
+  const days = (dayCounts || {})[`${e.gym_id}:${iclassCampId(e)}`];
+  if (!Array.isArray(days)) return [];
+  return [...days].sort((a, b) => String(a.sqlDate).localeCompare(String(b.sqlDate))).map((d) => ({
+    day: dowOf(d.sqlDate), date: mdy(d.sqlDate), start: clock(d.starttime),
+    active: Number(d.occ || 0), openings: Number(d.open || 0), pending: Number(d.pending || 0),
+    requests: Number(d.requests || 0), waitList: Number(d.occwait || 0),
+    max: d.dayMax ?? (campMax === '' || campMax == null ? '' : campMax),
+  }));
 }
 
 // FULL / Almost full (3 or fewer) / Open, from spotsOf; '' when no count was read. Shared by the Status
@@ -231,12 +258,8 @@ export const EVENT_COLUMNS = [
   { group: 'Spots & sign-up', key: 'spots_by_day', label: 'Spots Left by Day', get: (e, c) => spotsOf(e, c.dayCounts).byDay },
   { group: 'Spots & sign-up', key: 'status', label: 'Status', get: (e, c) => statusOf(e, c.dayCounts) },
   { group: 'Spots & sign-up', key: 'max_kids', label: 'Max Kids', get: (e, c) => setupOf(e, c.extras)?.maxKids ?? '' },
-  // per day vs whole camp only means something when the event runs more than one day (blank for a one-day event)
-  { group: 'Spots & sign-up', key: 'signup', label: 'Sign-up', get: (e) => {
-    const s = ymd(e.start_date || e.date); const en = ymd(e.end_date);
-    if (!en || en === s) return '';
-    return e.allow_choose_days === true ? 'Per day' : e.allow_choose_days === false ? 'Whole camp only' : '';
-  } },
+  // every event says how parents can sign up: One day · Per day · Whole camp only · Not read
+  { group: 'Spots & sign-up', key: 'signup', label: 'Sign-up', get: (e, c) => signupTypeOf(e, c.dayCounts) },
   { group: 'Spots & sign-up', key: 'reg_open', label: 'Registration Opens', get: (e) => mdy(e.registration_start_date) },
   { group: 'Spots & sign-up', key: 'reg_close', label: 'Registration Closes', get: (e) => mdy(e.registration_end_date) },
 
