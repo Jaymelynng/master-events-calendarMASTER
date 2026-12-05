@@ -310,7 +310,8 @@ export const EVENT_COLUMNS = [
     const expired = s.chargeExpires && ymd(s.chargeExpires) < ymd(new Date().toISOString());
     return expired ? `${s.chargeCategory} (EXPIRED ${mdy(s.chargeExpires)})` : s.chargeCategory;
   } },
-  { group: 'Where it lives in iClass', key: 'setup_read', label: 'iClass Setup Read', get: (e, c) => { const s = setupOf(e, c.extras); return s?.readAt ? mdy(s.readAt) : 'not read'; } },
+  // readAt is a moment in world time (UTC): show it on the viewer's own clock, or a late-evening read shows tomorrow's date
+  { group: 'Where it lives in iClass', key: 'setup_read', label: 'iClass Setup Read', get: (e, c) => { const s = setupOf(e, c.extras); return s?.readAt ? new Date(s.readAt).toLocaleDateString('en-US') : 'not read'; } },
 
   { group: 'Errors', key: 'data_errors', label: 'Data Errors', get: (e, c) => dataErrorsOf(e, c).join('; ') },
   { group: 'Errors', key: 'ai_flags', label: 'AI Review Flags', get: (e, c) => aiFlagsOf(e, c).join('; ') },

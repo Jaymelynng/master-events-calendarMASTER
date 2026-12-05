@@ -1,7 +1,7 @@
 # 📤 Export & Copy
 
-**Last Updated:** November 23, 2026 (Bucket, iClass Event Type and iClass Program filters folded into one Bucket list)
-**Files:** `src/components/EventsDashboard/ExportModal.js` (the window) · `src/lib/exportData.js` (every section + every way out) · `src/lib/eventRow.js` (the event columns, shared with the dashboard's "Copy what's shown")
+**Last Updated:** December 1, 2026 (new **Copy all data** button on the calendar)
+**Files:** `src/components/EventsDashboard/ExportModal.js` (the window) · `src/lib/exportData.js` (every section + every way out) · `src/lib/eventRow.js` (the event columns, shared with the dashboard's copy buttons) · `src/components/EventsDashboard/copyVisible.js` (the calendar's two copy buttons)
 
 Rebuilt 2026-11-07. Jayme: *"the export needs to be totally redone to include everything we have just done and also i want the option that whatever is chosen to download can also be bulk copied"*. The guide that was here (Dec 2025) described the old window - presets, a Price column, a SPECIAL EVENT bucket - none of which exist now.
 
@@ -27,6 +27,17 @@ One screen, three steps left to right (dark shell, white page floating on it, th
 **Copy and Download give the same thing.** Copy puts every ticked section on the clipboard: tables (each under its title) for Gmail / Outlook / Docs, cells for Sheets / Excel. The file's first line lists the filters used.
 
 Your picks (sections, columns) are remembered on this computer; filters start fresh each time.
+
+## Copying straight from the calendar (no Export window)
+
+Added 2026-12-01. Jayme: *"if i am here and example i pick a gym to look at or a few i should be able to copy the data ... all the data for the events"*.
+
+Calendar -> **View & copy** box, two buttons. Both copy exactly what the calendar is showing: the gyms picked in the logo row, the bucket chip, the search box, On the portal, and the days in view (Full month, Days 1–15, a week, Today -> end). In Table view, every row.
+
+- **Copy what's shown (N)**: a short list, one row per event (gym, bucket, event, dates, hours, ages, link, spots left, sign-up). For pasting into an email.
+- **Copy all data (N)**: everything the Export window has about those events, in one copy: **Events** with every column (33 on 2026-12-01: spots and sign-ups by day, prices, iClass Event Type / Program / charge category, live or not, data errors, AI flags), then **Camp days**, **Price tables**, **Audit findings**, **Dismissed warnings**, and **iClass setup read per gym** (so a blank means "not read yet", never "fine"). Built by the same section code as the Export window, so the two always agree. Left out: Monthly requirements (per gym per month, not per event) and the Sync log (admin only). Weekly classes are not in this database, so they are not in the copy.
+- The button says **Copying…** while it reads (a few seconds for many gyms), then **Copied N ✓**. Paste into Gmail / Outlook / Docs for tables, or Sheets / Excel for cells.
+- Tested 2026-12-01 with OAS, December 2026: 18 events, 26 camp days, 6 price tables, 19 audit findings, 1 setup-read row. The KNO on Dec 4 matched the database: 7 signed up of 20, 13 left.
 
 Tested on the test copy 2026-11-07: December 2026, Event Type search "school" -> Only these 5 -> 48 events (database: 48 events of the same 5 Event Types); then Program "SCHOOL YEAR CAMPS" only -> 39, and Copy started "Events (39)" with 39 rows. "school" also matches AAG's "School Vacation Week Camp" (Whoville) - untick it if not wanted.
 

@@ -24,7 +24,7 @@ import CalendarControls, { CalendarLegend } from './EventsDashboard/CalendarCont
 import CalendarGrid from './EventsDashboard/CalendarGrid';
 import TableView from './EventsDashboard/TableView';
 import EventDetailPanel from './EventsDashboard/EventDetailPanel';
-import { eventsInView, buildCopy, copyToClipboardRich } from './EventsDashboard/copyVisible';
+import { eventsInView, buildCopy, buildCopyAll, copyToClipboardRich } from './EventsDashboard/copyVisible';
 import { useNotOnPortalCamps } from '../lib/iclassCamp';
 import { DEFAULT_COPY_COLUMNS } from '../lib/eventRow';
 
@@ -483,8 +483,17 @@ const EventsDashboard = () => {
               try {
                 // a copy that holds not-live camps gets the "Live on Portal" column so each row says which it is
                 const cols = shownEvents.some(e => e.not_on_portal) ? [...DEFAULT_COPY_COLUMNS, 'live'] : undefined;
-                const payload = await buildCopy(shownEvents, gymsList, cols);
-                await copyToClipboardRich(payload);
+                const payload = await copyToClipboardRich(buildCopy(shownEvents, gymsList, cols));
+                return payload.count;
+              } catch (err) {
+                alert(`Could not copy: ${err.message}`);
+                return null;
+              }
+            }}
+            onCopyAll={async () => {
+              try {
+                // every section the Export window has for these same events (src/lib/exportData.js)
+                const payload = await copyToClipboardRich(buildCopyAll(shownEvents, gymsList));
                 return payload.count;
               } catch (err) {
                 alert(`Could not copy: ${err.message}`);

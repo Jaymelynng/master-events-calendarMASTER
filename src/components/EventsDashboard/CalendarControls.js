@@ -50,6 +50,7 @@ export default function CalendarControls({
   eventTypes = [],
   onAddEvent,
   onCopyShown,
+  onCopyAll,
   shownCount = 0,
   portalView = 'both',
   onPortalViewChange,
@@ -57,7 +58,6 @@ export default function CalendarControls({
   errorFocus = false,
   onErrorFocusToggle,
 }) {
-  const [copiedCount, setCopiedCount] = useState(null);
   const [gymRowRef, gymRowWidth] = useWidth();
   // No gym picked means every gym is showing.
   const allPicked = selectedGyms.length === 0;
@@ -282,30 +282,54 @@ export default function CalendarControls({
               </button>
             )}
             {onCopyShown && (
-              <button
-                onClick={async () => {
-                  const n = await onCopyShown();
-                  if (n !== null && n !== undefined) {
-                    setCopiedCount(n);
-                    setTimeout(() => setCopiedCount(null), 2500);
-                  }
-                }}
-                disabled={!shownCount}
-                className="flex items-center gap-1.5 px-3 py-1 rounded-lg text-[13px] font-bold text-white transition-all hover:-translate-y-px disabled:opacity-40"
-                style={{
-                  cursor: shownCount ? 'pointer' : 'not-allowed',
-                  background: copiedCount !== null ? '#15803d' : PLUM,
-                  boxShadow: '0 4px 10px rgba(74,51,54,.4)',
-                }}
-                title="Copy every event on screen right now as a table — paste into email, Excel or Google Sheets"
-              >
-                <Copy className="w-4 h-4" />
-                {copiedCount !== null ? `Copied ${copiedCount} ✓` : `Copy what's shown (${shownCount || 0})`}
-              </button>
+              <CopyButton
+                onCopy={onCopyShown}
+                count={shownCount}
+                label="Copy what's shown"
+                title="Copy the events on screen as a short list (gym, bucket, event, dates, hours, ages, spots, sign-up, link) - paste into email, Excel or Google Sheets"
+              />
+            )}
+            {onCopyAll && (
+              <CopyButton
+                onCopy={onCopyAll}
+                count={shownCount}
+                label="Copy all data"
+                title="Copy EVERYTHING for the events on screen: every event column (spots by day, prices, iClass settings, live or not, errors), then Camp days, Price tables, Audit findings, Dismissed warnings and when each gym's iClass setup was last read - same tables as the Export window"
+              />
             )}
           </Group>
       </div>
     </div>
+  );
+}
+
+// A copy button: says "Copying..." while the data is read, then "Copied N ✓" for a moment.
+function CopyButton({ onCopy, count, label, title }) {
+  const [state, setState] = useState(null);   // null | 'busy' | number copied
+  const click = async () => {
+    if (state === 'busy') return;
+    setState('busy');
+    const n = await onCopy();   // onCopy claims the clipboard on this click, before any await
+    if (n === null || n === undefined) { setState(null); return; }
+    setState(n);
+    setTimeout(() => setState(null), 2500);
+  };
+  const done = typeof state === 'number';
+  return (
+    <button
+      onClick={click}
+      disabled={!count}
+      className="flex items-center gap-1.5 px-3 py-1 rounded-lg text-[13px] font-bold text-white transition-all hover:-translate-y-px disabled:opacity-40"
+      style={{
+        cursor: count ? (state === 'busy' ? 'wait' : 'pointer') : 'not-allowed',
+        background: done ? '#15803d' : PLUM,
+        boxShadow: '0 4px 10px rgba(74,51,54,.4)',
+      }}
+      title={title}
+    >
+      <Copy className="w-4 h-4" />
+      {state === 'busy' ? 'Copying…' : done ? `Copied ${state} ✓` : `${label} (${count || 0})`}
+    </button>
   );
 }
 
