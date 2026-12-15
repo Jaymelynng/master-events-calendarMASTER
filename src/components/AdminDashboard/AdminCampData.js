@@ -342,7 +342,13 @@ function CampDetail({ c, groups }) {
 
 export default function AdminCampData({ gyms = [] }) {
   const sorted = useMemo(() => [...gyms].sort((a, b) => (a.id || '').localeCompare(b.id || '')), [gyms]);
-  const [current, setCurrent] = useState(() => { try { return localStorage.getItem('campdata-gym') || null; } catch (e) { return null; } });
+  // ?gym=MGC (or ?gym=prices / ?gym=links) in the address opens on that view - the link the Copy link button makes
+  const [current, setCurrent] = useState(() => {
+    const q = (new URLSearchParams(window.location.search).get('gym') || '').trim();
+    if (q) return q.toLowerCase() === 'prices' ? PRICES : q.toLowerCase() === 'links' ? LINKS : q.toUpperCase();
+    try { return localStorage.getItem('campdata-gym') || null; } catch (e) { return null; }
+  });
+  const [copied, setCopied] = useState('');
   const [base, setBase] = useState(null);          // { win, rules, groups }
   const [data, setData] = useState({});            // gym id -> loaded gym data
   const [error, setError] = useState(null);
@@ -370,6 +376,19 @@ export default function AdminCampData({ gyms = [] }) {
 
   const master = current === PRICES || current === LINKS;
   const gym = master ? null : (sorted.find(g => g.id === current) || sorted[0]);
+  // Copy link (Jayme 2026-12-15: "can i have a copy link button at the top"): the /camps address - the summer camps
+  // alone, no calendar, no Admin - opening on the view on screen. Every gym is still in the list on the left.
+  const copyLink = async () => {
+    const view = current === PRICES ? 'prices' : current === LINKS ? 'links' : (gym ? gym.id : '');
+    const url = `${window.location.origin}/camps${view ? `?gym=${view}` : ''}`;
+    setCopied((await copyRich('', url)) ? 'Link copied' : 'Could not copy');
+    setTimeout(() => setCopied(''), 2500);
+  };
+  const linkBtn = (
+    <button type="button" className="cdt-linkbtn" onClick={copyLink} title="Copies the link to this page (summer camps only, no calendar or Admin), opening on what is on screen">
+      {copied || '🔗 Copy link'}
+    </button>
+  );
   // the two master lists load every gym once per visit to the tab
   const [allData, setAllData] = useState(null);
   const startedAll = useRef(false);
@@ -461,6 +480,7 @@ export default function AdminCampData({ gyms = [] }) {
                 <div className="cdt-who"><h2>{current === PRICES ? 'Master price list' : 'Master link list'}</h2>
                   <div className="cdt-sub">{current === PRICES ? "Every gym's summer camp price tables, side by side" : "Every gym's summer camp links. Copy one, a whole list, or one gym."}
                     {base ? ` · Summer camps ${fmtDate(base.win[0])} – ${fmtDate(base.win[1])}` : ''}</div></div>
+                {linkBtn}
               </div>
             </section>
           )}
@@ -476,6 +496,7 @@ export default function AdminCampData({ gyms = [] }) {
                   <div className="cdt-sub">{gym.id} · Summer camps {base ? `${fmtDate(base.win[0])} – ${fmtDate(base.win[1])}` : ''} · iClass read {d && d.readAt ? when(d.readAt) : d && d.camps ? 'not read yet' : '…'}
                     {latestRead[gym.id] && latestRead[gym.id].status === 'running' ? ' · 🔄 reading iClass now - this page updates by itself when it finishes' : ''}
                     {d && d.reloading ? ' · loading the new read…' : ''}</div></div>
+                {linkBtn}
               </div>
               {b.colors.length > 0 && <div className="cdt-stripe" aria-hidden>{b.colors.map(c => <span key={c} style={{ background: c }} />)}</div>}
             </section>
@@ -803,7 +824,10 @@ const CSS = `
 .cdt-band-in{display:flex;flex-wrap:wrap;align-items:center;gap:14px;padding:16px 18px}
 .cdt-biglogo{flex:none;width:72px;height:72px;border-radius:16px;background:#fff;display:grid;place-items:center;box-shadow:0 2px 6px rgba(0,0,0,.25),0 8px 18px rgba(0,0,0,.2);color:#111}
 .cdt-biglogo img{width:62px;height:62px;object-fit:contain}
-.cdt-band h2{font-weight:800;font-size:24px;margin:0}.cdt-sub{font-size:14px;font-weight:600}
+.cdt-band h2{font-weight:800;font-size:24px;margin:0}
+.cdt-who{flex:1;min-width:0}
+.cdt-linkbtn{flex:none;margin-left:auto;cursor:pointer;background:#fff;color:#14181f;border:0;border-radius:10px;padding:10px 14px;font-weight:800;font-size:14px;box-shadow:0 2px 6px rgba(0,0,0,.25);white-space:nowrap}
+.cdt-linkbtn:hover{box-shadow:0 4px 12px rgba(0,0,0,.3)}.cdt-sub{font-size:14px;font-weight:600}
 .cdt-stripe{display:flex;height:10px}.cdt-stripe span{flex:1}
 .cdt-sheet,.cdt-sec{background:var(--sheet);border:0;border-radius:14px;padding:16px;min-width:0;box-shadow:var(--float)}
 .cdt-sec-tray{background:var(--tint2)}
