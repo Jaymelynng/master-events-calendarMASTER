@@ -1,5 +1,5 @@
 // /camps - the Camp Data view on its own address, to hand to managers (Jayme 2026-11-12: "it to be its own url so
-// i can give them the url and it just shows this" · "All gyms, one link"). Same screen as Admin > Camp Data,
+// i can give them the url and it just shows this" · "All gyms, one link"). Same screen as Admin > Summer Camps,
 // read-only, live from Supabase; no calendar, no Admin, nothing to edit, no parent names (counts only).
 import React, { useEffect, useState } from 'react';
 import { gymsApi } from '../lib/api';

@@ -542,7 +542,7 @@ export default function AdminDashboard({
 
   const tabs = [
     { id: 'audit', label: '🚨 Errors', alwaysShow: true },
-    { id: 'campdata', label: '🏕️ Camp Data', alwaysShow: true },
+    { id: 'campdata', label: '🏕️ Summer Camps', alwaysShow: true },
     { id: 'campaudit', label: '🔎 Camp Audit', alwaysShow: true },
     { id: 'buckets', label: '🗂️ Buckets', alwaysShow: true },
     { id: 'rules', label: '📏 Gym Rules', alwaysShow: true },
