@@ -11,6 +11,8 @@ Entries, each camp's price table, and per-day sign-ups. Saves every reply WHOLE 
                        The public page reads only totals: view iclass_camp_signup_totals + camp_signup_kids())
   iclass_price_tables (one row per price table; view iclass_price_cells flattens it)
   iclass_gym_settings (the gym-wide calls in GYM_SETTINGS_CALLS, one row each)
+  iclass_products     (every product on the gym's parent portal - Flex Week camp weeks and the rest - from the portal's
+                       own public product list; one row per product, reply whole)
   iclass_setup_reads  (one row per gym per read — "ok" or why it was NOT read)
   iclass_appointment_setup        (one row per APPOINTMENT with a time slot from today on, hidden ones too;
                                    the sign-up lists are taken out - they name children - and counted instead)
@@ -63,6 +65,10 @@ ALLOWED_GETS = [
     r'/api/v1/settings/parent-portal-camp-registration',
     r'/api/v1/settings/parent-portal-general',
     r'/api/open/v1/[a-z0-9]+/camps/\d+',
+    # The parent portal's own public product list (Flex Week camp weeks etc.) - Jayme 2026-12-15 "everything needs to
+    # be syncable". Public calls: the portal sends them to any visitor.
+    r'/api/open/v1/[a-z0-9]+/locations',
+    r'/api/open/v1/[a-z0-9]+/products/\d+',
     # Appointments (Planet runs main events as appointments). Proven on her Planet recording 2026-11-07.
     r'/api/v1/appointments/\d+',
     r'/api/v1/appointment-pricing-schedules/',
@@ -290,9 +296,29 @@ def collect(source, slug, today=None):
             settings_missing.append(key)
         else:
             settings[key] = reply
+    products, products_error = collect_products(source, slug)
     return {'price_tables': tables, 'camps': camps, 'camps_listed': len(listing),
             'listed_ids': [c['id'] for c in listing], 'camps_kept': len(keep), 'camps_missing': missing,
-            'settings': settings, 'settings_missing': settings_missing}, None
+            'settings': settings, 'settings_missing': settings_missing,
+            'products': products, 'products_error': products_error}, None
+
+
+def collect_products(source, slug):
+    """Every product on the gym's parent portal, at every location: [(location_id, product reply row)].
+    Returns (rows, None), or (None, why) - a product problem never stops the camps."""
+    try:
+        locs = (source.get(f'/api/open/v1/{slug}/locations') or {}).get('data')
+        if not locs:
+            return None, 'products NOT READ - the portal location list did not answer'
+        rows = []
+        for loc in locs:
+            reply = source.get(f"/api/open/v1/{slug}/products/{int(loc['id'])}")
+            if reply is None or not isinstance(reply.get('data'), list):
+                return None, f"products NOT READ - the product list for location {loc['id']} did not answer"
+            rows += [(int(loc['id']), p) for p in reply['data'] if isinstance(p, dict) and p.get('id') is not None]
+        return rows, None
+    except RuntimeError as e:
+        return None, f'products STOPPED - {e}'
 
 
 # Sign-up lists inside an appointment reply. They name children, and these tables are readable by the app's
@@ -394,6 +420,8 @@ def save(gym_id, result, read_at):
               'signups_read_at': read_at if c.get('signups') is not None else None}
              for c in result['camps']]
     save_signups(gym_id, result['camps'], read_at)
+    if result.get('products') is not None:
+        save_products(gym_id, result['products'], read_at)
     settings = [{'gym_id': gym_id, 'setting_key': k, 'raw': v, 'read_at': read_at}
                 for k, v in result['settings'].items()]
     for i in range(0, len(tables), 200):
@@ -441,6 +469,29 @@ def save_signups(gym_id, camps, read_at):
         ids = [str(int(r['enrollmentId'])) for r in c['signups'] if r.get('enrollmentId') is not None]
         cond = f"&enrollment_id=not.in.({','.join(ids)})" if ids else ''
         _sb('PATCH', f"iclass_camp_enrollments?gym_id=eq.{gym_id}&camp_id=eq.{c['camp_id']}{cond}&gone_from_iclass_at=is.null",
+            {'gone_from_iclass_at': read_at})
+
+
+def _num(v):
+    try:
+        return float(v)
+    except (TypeError, ValueError):
+        return None
+
+
+def save_products(gym_id, products, read_at):
+    """Upsert every portal product; one iClass stopped listing gets gone_from_iclass_at (never deleted). An empty list
+    marks nothing - a gym with no products at all is not trusted as "every product is gone"."""
+    rows = [{'gym_id': gym_id, 'location_id': loc, 'product_id': int(p['id']), 'slug': p.get('slug'), 'name': p.get('name'),
+             'price': _num(p.get('price')), 'program_id': p.get('programId'), 'program_name': p.get('programName'),
+             'active': p.get('active'), 'show_on_portal': p.get('showOnCustomerPortal'), 'hidden': p.get('hidden'),
+             'raw': p, 'read_at': read_at, 'gone_from_iclass_at': None} for loc, p in products]
+    for i in range(0, len(rows), 200):
+        _sb('POST', 'iclass_products?on_conflict=gym_id,location_id,product_id', rows[i:i + 200],
+            prefer='resolution=merge-duplicates')
+    if rows:
+        ids = ','.join(str(r['product_id']) for r in rows)
+        _sb('PATCH', f'iclass_products?gym_id=eq.{gym_id}&product_id=not.in.({ids})&gone_from_iclass_at=is.null',
             {'gone_from_iclass_at': read_at})
 
 
@@ -544,7 +595,9 @@ def run_gym(gym_id, slug, source, do_save, what='full', note_prefix=''):
             f"({sum(len(c.get('signups') or []) for c in result['camps'])} sign-ups), "
             f"{len(result['price_tables'])} price tables, "
             f"{len(result['settings'])} of {len(GYM_SETTINGS_CALLS)} gym settings"
-            + (f" (not read: {', '.join(result['settings_missing'])})" if result['settings_missing'] else ''))
+            + (f" (not read: {', '.join(result['settings_missing'])})" if result['settings_missing'] else '')
+            + (f", {len(result['products'])} portal products" if result.get('products') is not None
+               else f", {result.get('products_error')}"))
     appt = result.get('appointment_read')
     if appt:
         said += (f"; {len(appt['appointments'])} appointments read"
@@ -560,6 +613,8 @@ def run_gym(gym_id, slug, source, do_save, what='full', note_prefix=''):
             if result['camps_missing'] else 'every camp answered')
     if result['settings_missing']:
         note += '; gym settings not read: ' + ', '.join(result['settings_missing'])
+    if result.get('products_error'):
+        note += '; ' + result['products_error']
     if appt and appt['appointments_missing']:
         note += f"; {len(appt['appointments_missing'])} appointments did not answer: {appt['appointments_missing'][:20]}"
     elif not appt:

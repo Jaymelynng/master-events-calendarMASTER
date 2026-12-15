@@ -120,29 +120,43 @@ const KindTag = ({ k }) => (k ? <span className="cdt-kind" style={{ background: 
 const campURL = (slug, id, typeId) => `https://portal.iclasspro.com/${slug}/event-details/${id}${typeId != null ? `?typeId=${typeId}` : ''}`;
 const typeURL = (slug, typeId) => `https://portal.iclasspro.com/${slug}/events/${typeId}?sortBy=time`;
 
-// Every gym at once, for the two master lists: summer camps (light columns), Active/Inactive, price tables,
-// the link extras and each gym's newest iClass read. Same tables and same filter as each gym's sheet.
+// Every gym at once, for the two master lists: summer camps (light columns), Active/Inactive, Show on web, price tables,
+// the portal products and each gym's newest iClass read. Same tables and same filter as each gym's sheet.
+// Everything here comes from the sync's iClass read (Jayme 2026-12-15: "everything needs to be syncable and update
+// based on what the system says") - nothing typed by hand (camp_link_extras is no longer read).
 async function loadAll(gyms, win, rules, kinds) {
-  const [rows, acts, cells, extras, reads] = await Promise.all([
-    readAll(() => supabase.from('iclass_camp_audit').select('gym_id, camp_id, camp_name, start_date, camp_type_id, camp_type_name, price_table_id, price_table_name')
+  const [rows, acts, cells, products, reads] = await Promise.all([
+    readAll(() => supabase.from('iclass_camp_audit').select('gym_id, camp_id, camp_name, start_date, camp_type_id, camp_type_name, price_table_id, price_table_name, show_on_web, program_id')
       .is('gone_from_iclass_at', null).gte('start_date', win[0]).lte('start_date', win[1]).order('gym_id').order('camp_id')),
     readAll(() => supabase.from('iclass_camp_setup').select('gym_id, camp_id, active:raw->active').order('gym_id').order('camp_id')),
     readAll(() => supabase.from('iclass_price_cells').select('gym_id, price_table_id, price_table_name, child_number, days, amount')
       .order('gym_id').order('price_table_id').order('child_number').order('days')),
-    readAll(() => supabase.from('camp_link_extras').select('*').order('id')),
+    readAll(() => supabase.from('iclass_products').select('gym_id, location_id, product_id, slug, name, price, program_id, active, show_on_portal, hidden, read_at')
+      .is('gone_from_iclass_at', null).order('gym_id').order('location_id').order('product_id'))
+      .catch(() => []),   // products not readable -> every gym says "not read yet"; the camp lists still load
     Promise.all(gyms.map(g => supabase.from('iclass_setup_reads').select('gym_id, finished_at').eq('gym_id', g.id)
       .not('finished_at', 'is', null).order('finished_at', { ascending: false }).limit(1).then(r => (r.data && r.data[0]) || null))),
   ]);
   const active = {}; acts.forEach(a => { active[`${a.gym_id}:${a.camp_id}`] = a.active; });
-  const camps = []; const tables = [];
+  const camps = []; const tables = []; const campProducts = []; const productRead = {};
   gyms.forEach(g => {
     const { camps: mine } = summerSplit(rows.filter(r => r.gym_id === g.id), g.id, rules);
     mine.forEach(c => {
       const a = active[`${g.id}:${c.camp_id}`];
       camps.push({ gym: g.id, slug: g.iclass_slug, id: c.camp_id, name: String(c.camp_name || '').replace(/\s+/g, ' ').trim(),
         type: c.camp_type_name || 'No camp type', typeId: c.camp_type_id, bucket: c.bucket, start: c.start_date, kind: kindOf(c.camp_type_name, g.id, kinds),
-        active: a == null ? null : Number(a) === 1, priceTableId: c.price_table_id, priceTableName: c.price_table_name });
+        active: a == null ? null : Number(a) === 1, priceTableId: c.price_table_id, priceTableName: c.price_table_name,
+        showOnWeb: c.show_on_web, programId: c.program_id });
     });
+    // Camp products (Flex Week): a product on the gym's parent portal whose iClass program is the program of one of
+    // this gym's summer camps above. Checked 2026-12-15: all 24 Flexible Camp Week products matched, none of the 18
+    // other products (leotards, shirts, open gym passes) did. iClass's own program link decides - no word list.
+    const progs = new Set(mine.map(c => c.program_id).filter(x => x != null));
+    const mineP = products.filter(p => p.gym_id === g.id);
+    productRead[g.id] = mineP.length > 0;
+    mineP.filter(p => progs.has(p.program_id) && p.active !== false && p.show_on_portal !== false && p.hidden !== true)
+      .forEach(p => campProducts.push({ gym: g.id, id: `${p.location_id}:${p.product_id}`, name: p.name, price: p.price == null ? null : Number(p.price),
+        url: g.iclass_slug && p.slug ? `https://portal.iclasspro.com/${g.iclass_slug}/products/product/${p.slug}` : null }));
     [...new Set(mine.map(c => c.price_table_id).filter(x => x != null))].forEach(tid => {
       const cs = cells.filter(x => x.gym_id === g.id && x.price_table_id === tid);
       const users = mine.filter(c => c.price_table_id === tid);
@@ -155,7 +169,7 @@ async function loadAll(gyms, win, rules, kinds) {
   });
   tables.sort((a, b) => a.gym.localeCompare(b.gym) || a.name.localeCompare(b.name));
   const readAt = {}; reads.forEach(r => { if (r) readAt[r.gym_id] = r.finished_at; });
-  return { camps, tables, extras, readAt };
+  return { camps, tables, campProducts, productRead, readAt };
 }
 
 async function loadGym(gym, win, rules, kinds) {
@@ -718,23 +732,21 @@ function MasterPrices({ all, gyms }) {
 
 function MasterLinks({ all, gyms }) {
   const [toast, toastEl] = useToast();
-  const hide = {}; all.extras.filter(e => e.kind === 'leave_off').forEach(e => { hide[`${e.gym_id}:${e.camp_id}`] = e; });
-  const listed = []; const out = [];
+  // Kept off the lists only by what iClass says: Inactive, or "Show on web" off (a camp parents cannot see on the portal)
+  const listed = []; const leftOff = [];
   all.camps.forEach(c => {
-    if (!c.slug) { out.push({ ...c, url: null, reason: 'No iClass link name for this gym' }); return; }
+    if (!c.slug) { leftOff.push({ ...c, url: null, reason: 'No iClass link name for this gym' }); return; }
     const row = { ...c, url: campURL(c.slug, c.id, c.typeId) };
-    const h = hide[`${c.gym}:${c.id}`];
-    if (h) out.push({ ...row, reason: h.reason, isPublic: h.is_public });
-    else if (c.active === false) out.push({ ...row, reason: 'Inactive in iClass' });
+    if (c.active === false) leftOff.push({ ...row, reason: 'Inactive in iClass' });
+    else if (c.showOnWeb === false) leftOff.push({ ...row, reason: 'Hidden in iClass ("Show on web" is off)' });
     else listed.push(row);
   });
-  const notPublic = out.filter(r => r.isPublic === true);
-  const leftOff = out.filter(r => r.isPublic !== true);
   const types = [];
   gyms.forEach(g => { const mine = listed.filter(r => r.gym === g.id);
     [...new Map(mine.map(r => [r.typeId, r])).values()].forEach(r => types.push({ gym: g.id, bucket: r.bucket, kind: r.kind, label: r.type, n: mine.filter(x => x.typeId === r.typeId).length, url: typeURL(g.iclass_slug, r.typeId) })); });
   types.sort((a, b) => a.gym.localeCompare(b.gym) || a.label.localeCompare(b.label));
-  const flex = (k) => all.extras.filter(e => e.kind === k).sort((a, b) => a.gym_id.localeCompare(b.gym_id) || String(a.label).localeCompare(String(b.label)));
+  const prods = [...all.campProducts].sort((a, b) => a.gym.localeCompare(b.gym) || String(a.name).localeCompare(String(b.name)));
+  const noProducts = gyms.filter(g => !all.productRead[g.id]).map(g => g.id);
   const copyRows = async (rows, lines, done) => {
     const html = `<table style="border-collapse:collapse;">${rows.map(([cells, u]) => `<tr>${cells.map(c => `<td style="${XT}">${escH(c)}</td>`).join('')}<td style="${XT}"><a href="${escH(u)}" style="color:#0b57d0;">${escH(u)}</a></td></tr>`).join('')}</table>`;
     const text = rows.map(([cells, u]) => (lines ? `${cells[0]} ${cells[1]}: ${u}` : [...cells, u].join('\t'))).join('\n');
@@ -759,30 +771,26 @@ function MasterLinks({ all, gyms }) {
       rows: typeRows('CAMP CARE').map(t => [[t.gym, `${t.label} (${t.n} camps)`], t.url]),
       body: <table className="cdt-lk"><thead><tr><th>Gym</th><th>Camp type</th><th>Link</th><th /></tr></thead><tbody>
         {typeRows('CAMP CARE').map(t => <tr key={t.url}><GymCell g={t.gym} gyms={gyms} /><td><KindTag k={t.kind} /> {t.label} <span className="cdt-n">({t.n} camp{t.n === 1 ? '' : 's'})</span></td><td className="cdt-u"><Lnk u={t.url} /></td><td className="cdt-x"><Cp u={t.url} /></td></tr>)}</tbody></table> },
-    ...['flex_full', 'flex_half'].map(k => ({ k, title: k === 'flex_full' ? 'Flex Week – Full Day' : 'Flex Week – Half Day',
-      about: "The gym's Flex Week product (buy a week, pick the days). These are iClass products, not camps, so they are kept in the calendar database (camp_link_extras), from your link page 11/16.",
-      rows: flex(k).map(x => [[x.gym_id, `${x.label !== 'Full Day' && x.label !== 'Half Day' ? `${x.label} ` : ''}${money(Number(x.price))}`], x.url]),
-      body: <table className="cdt-lk"><thead><tr><th>Gym</th><th className="cdt-num">Price</th><th>Link</th><th /></tr></thead><tbody>
-        {flex(k).map(x => <tr key={x.id}><GymCell g={x.gym_id} gyms={gyms} /><td className="cdt-num">{money(Number(x.price))}{x.label !== 'Full Day' && x.label !== 'Half Day' && <span className="cdt-n"> {x.label.replace(/^Half Day /, '')}</span>}</td><td className="cdt-u"><Lnk u={x.url} /></td><td className="cdt-x"><Cp u={x.url} /></td></tr>)}</tbody></table> })),
+    { k: 'flex', title: 'Flex Week',
+      about: `Each gym's camp products on its parent portal (buy a week, pick the days), with the name and price iClass shows. Read from iClass on every sync: any product in the same iClass program as the gym's summer camps.${noProducts.length ? ` Products not read yet for: ${noProducts.join(', ')} - they fill in at that gym's next sync.` : ''}`,
+      rows: prods.filter(x => x.url).map(x => [[x.gym, `${x.name}${x.price != null ? ` ${money(x.price)}` : ''}`], x.url]),
+      body: <table className="cdt-lk"><thead><tr><th>Gym</th><th>Product</th><th className="cdt-num">Price</th><th>Link</th><th /></tr></thead><tbody>
+        {prods.map(x => <tr key={`${x.gym}:${x.id}`}><GymCell g={x.gym} gyms={gyms} /><td>{x.name}</td><td className="cdt-num">{x.price != null ? money(x.price) : '—'}</td><td className="cdt-u">{x.url ? <Lnk u={x.url} /> : '—'}</td><td className="cdt-x">{x.url && <Cp u={x.url} />}</td></tr>)}</tbody></table> },
   ];
-  if (notPublic.length) secs.splice(2, 0, { k: 'notpublic', title: 'Not public – do not advertise', about: 'Real camps parents can find, kept out of every other list and every Copy all on purpose.', lines: true,
-    rows: notPublic.map(r => [[r.gym, r.name], r.url]),
-    body: <table className="cdt-lk"><thead><tr><th>Gym</th><th>Camp</th><th>Why</th><th>Link</th><th /></tr></thead><tbody>
-      {notPublic.map(r => <tr key={`${r.gym}:${r.id}`}><GymCell g={r.gym} gyms={gyms} /><td><KindTag k={r.kind} />{r.kind ? ' ' : ''}{r.name}</td><td className="cdt-why">{r.reason}</td><td className="cdt-u"><Lnk u={r.url} /></td><td className="cdt-x"><Cp u={r.url} /></td></tr>)}</tbody></table> });
   secs.push({ k: 'every', title: 'Every camp', about: "Each camp's own page. Open a gym to see its camps, or copy one gym at a time.", lines: true,
     rows: listed.map(r => [[r.gym, r.name], r.url]),
     body: <div className="cdt-lkgyms">{gyms.map(g => { const mine = listed.filter(r => r.gym === g.id); if (!mine.length) return null; return (
       <details className="cdt-lkgym" key={g.id}><summary><span className="cdt-g" style={{ '--g': brandOf(g).main }}>{g.id}</span> · {mine.length} camps
         <button type="button" className="cdt-ghost" onClick={(e) => { e.preventDefault(); copyRows(mine.map(r => [[r.gym, r.name], r.url]), true, `${g.id} links copied`); }}>Copy all {g.id} camp links</button></summary>
         <table className="cdt-lk"><tbody>{mine.map(r => <tr key={r.id}><td><KindTag k={r.kind} />{r.kind ? ' ' : ''}{r.name}<small><Lnk u={r.url} /></small></td><td className="cdt-x"><Cp u={r.url} /></td></tr>)}</tbody></table></details>); })}</div> });
-  if (leftOff.length) secs.push({ k: 'leftoff', title: 'Left off', about: 'Not on any list above, so a Copy all never picks them up. Inactive camps drop off by themselves; they come back once the gym makes them Active and the gym syncs.', noCopy: true,
+  if (leftOff.length) secs.push({ k: 'leftoff', title: 'Left off', about: 'Not on any list above, so a Copy all never picks them up. A camp that is Inactive or has "Show on web" off in iClass drops off by itself; it comes back once the gym changes it in iClass and syncs.', noCopy: true,
     rows: [],
     body: <table className="cdt-lk"><thead><tr><th>Gym</th><th>Camp</th><th>Why</th><th>Link</th></tr></thead><tbody>
       {leftOff.map(r => <tr key={`${r.gym}:${r.id}`}><GymCell g={r.gym} gyms={gyms} /><td>{r.name}<small>{r.type}</small></td><td className="cdt-why">{r.reason}</td><td className="cdt-u">{r.url ? <Lnk u={r.url} /> : '—'}</td></tr>)}</tbody></table> });
   const noSlug = gyms.filter(g => !g.iclass_slug).map(g => g.id);
   return (
     <div className="cdt-sec">
-      <p className="cdt-note">Camp lists and every camp's page are built from each gym's last iClass sync, so they update with every sync; a camp that is Inactive in iClass drops off by itself.{noSlug.length ? ` No iClass link name in the gyms table for: ${noSlug.join(', ')}.` : ''}</p>
+      <p className="cdt-note">Camp lists and every camp's page are built from each gym's last iClass sync, so they update with every sync - Flex Week too; a camp that is Inactive or hidden in iClass drops off by itself.{noSlug.length ? ` No iClass link name in the gyms table for: ${noSlug.join(', ')}.` : ''}</p>
       <nav className="cdt-jump" aria-label="Jump to">{secs.map(s => <a key={s.k} href={`#cdt-lk-${s.k}`} onClick={(e) => { e.preventDefault(); const el = document.getElementById(`cdt-lk-${s.k}`); if (el) el.scrollIntoView({ behavior: 'smooth', block: 'start' }); }}>{s.title}</a>)}</nav>
       {secs.map(s => (
         <section className="cdt-lksec" id={`cdt-lk-${s.k}`} key={s.k}>
