@@ -378,7 +378,7 @@ export default function AdminCampData({ gyms = [] }) {
     startedAll.current = true;
     loadAll(sorted, base.win, base.rules, base.kinds).then(setAllData).catch(e => setAllData({ error: e.message }));
   }, [base, master, sorted]);
-  // each gym loads once per visit to the tab (a fresh visit reads again, so it shows the newest sync)
+  // each gym loads once per visit to the tab; the watcher below re-reads it when a newer iClass read finishes
   const started = useRef(new Set());
   useEffect(() => {
     if (!base || !gym || started.current.has(gym.id)) return;
@@ -388,6 +388,42 @@ export default function AdminCampData({ gyms = [] }) {
       .then(r => setData(d => ({ ...d, [id]: r })))
       .catch(e => setData(d => ({ ...d, [id]: { error: e.message } })));
   }, [base, gym]);
+
+  // Stay current while the page is open (Jayme 2026-12-15: "i synced and nothing chnaged" - the tab she had open
+  // kept the numbers it loaded before her sync). Every minute: each gym's newest iClass read (iclass_setup_reads,
+  // written by Railway after every sync). A gym whose newest finished read is newer than what is on screen is
+  // read again; the master lists too. A gym being read right now says so in its header.
+  const [latestRead, setLatestRead] = useState({});   // gym id -> { status, finished_at } of its newest read
+  useEffect(() => {
+    let alive = true;
+    const check = async () => {
+      const { data: rows, error: e } = await supabase.from('iclass_setup_reads')
+        .select('id, gym_id, status, finished_at').order('id', { ascending: false }).limit(200);
+      if (!alive || e || !rows) return;
+      const newest = {};
+      rows.forEach(r => { if (!newest[r.gym_id]) newest[r.gym_id] = r; });
+      setLatestRead(newest);
+    };
+    check();
+    const t = setInterval(check, 60000);
+    return () => { alive = false; clearInterval(t); };
+  }, []);
+  useEffect(() => {
+    if (!base) return;
+    const newer = (id, shown) => { const r = latestRead[id]; return r && r.finished_at && (!shown || new Date(r.finished_at) > new Date(shown)); };
+    sorted.forEach(g => {
+      const cur = data[g.id];
+      if (!cur || !cur.camps || cur.reloading || !newer(g.id, cur.readAt)) return;
+      setData(d => ({ ...d, [g.id]: { ...d[g.id], reloading: true } }));
+      loadGym(g, base.win, base.rules, base.kinds)
+        .then(r => setData(d => ({ ...d, [g.id]: r })))
+        .catch(() => setData(d => ({ ...d, [g.id]: { ...d[g.id], reloading: false } })));
+    });
+    if (allData && !allData.error && !allData.reloading && sorted.some(g => newer(g.id, allData.readAt[g.id]))) {
+      setAllData(a => ({ ...a, reloading: true }));
+      loadAll(sorted, base.win, base.rules, base.kinds).then(setAllData).catch(() => setAllData(a => ({ ...a, reloading: false })));
+    }
+  }, [latestRead]); // eslint-disable-line react-hooks/exhaustive-deps
 
   const pick = (id) => { setCurrent(id); setFilter('all'); try { localStorage.setItem('campdata-gym', id); } catch (e) { /* per-viewer only */ } };
   const toggle = (id) => setOpen(prev => { const n = new Set(prev); const k = `${gym.id}:${id}`; n.has(k) ? n.delete(k) : n.add(k); return n; });
@@ -437,7 +473,9 @@ export default function AdminCampData({ gyms = [] }) {
               <div className="cdt-band-in">
                 <div className="cdt-biglogo">{gym.logo_url ? <img src={gym.logo_url} alt="" /> : <b>{gym.id}</b>}</div>
                 <div className="cdt-who"><h2>{gym.name}</h2>
-                  <div className="cdt-sub">{gym.id} · Summer camps {base ? `${fmtDate(base.win[0])} – ${fmtDate(base.win[1])}` : ''} · iClass read {d && d.readAt ? when(d.readAt) : d && d.camps ? 'not read yet' : '…'}</div></div>
+                  <div className="cdt-sub">{gym.id} · Summer camps {base ? `${fmtDate(base.win[0])} – ${fmtDate(base.win[1])}` : ''} · iClass read {d && d.readAt ? when(d.readAt) : d && d.camps ? 'not read yet' : '…'}
+                    {latestRead[gym.id] && latestRead[gym.id].status === 'running' ? ' · 🔄 reading iClass now - this page updates by itself when it finishes' : ''}
+                    {d && d.reloading ? ' · loading the new read…' : ''}</div></div>
               </div>
               {b.colors.length > 0 && <div className="cdt-stripe" aria-hidden>{b.colors.map(c => <span key={c} style={{ background: c }} />)}</div>}
             </section>
