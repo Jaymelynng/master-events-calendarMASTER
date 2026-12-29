@@ -11,6 +11,7 @@
 //   Which camps are summer camps      Admin > Buckets (event_type_mappings) -> CAMP / CAMP CARE, the same
 //                                     filter as automation/camp_audit.py
 //   How settings are grouped          camp_setting_groups (database/ADD_CAMP_SETTING_GROUPS.sql)
+//   Early bird percents, main camps   camp_early_bird (database/ADD_CAMP_EARLY_BIRD.sql); math in lib/earlyBird.js
 //   Flex Week links + camps left off  camp_link_extras (database/ADD_CAMP_LINK_EXTRAS.sql) - the only link facts
 //                                     iClass's camp data does not have
 //
@@ -26,6 +27,8 @@ import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { supabase } from '../../lib/supabase';
 import { resolveRule } from '../../lib/bucketRules';
 import { copyRich } from '../../lib/copyRich';
+import { activeSales, isMainCamp, salePrice } from '../../lib/earlyBird';
+import EarlyBirdSettings from './EarlyBirdSettings';
 
 const PRICES = '__prices';
 const LINKS = '__links';
@@ -163,7 +166,7 @@ async function loadAll(gyms, win, rules, kinds) {
       const row = (k) => { const out = []; cs.filter(x => x.child_number === k).forEach(x => { out[x.days - 1] = x.amount == null ? null : Number(x.amount); }); return Array.from(out, v => (v === undefined ? null : v)); };
       const uk = [...new Set(users.map(c => (kindOf(c.camp_type_name, g.id, kinds) || {}).kind || ''))];
       tables.push({ gym: g.id, id: tid, name: (cs[0] && cs[0].price_table_name) || (users[0] && users[0].price_table_name) || `Price table ${tid}`,
-        camps: users.length, care: users.every(c => c.bucket === 'CAMP CARE'), read: cs.length > 0, first: row(1), second: row(2),
+        camps: users.length, care: users.every(c => c.bucket === 'CAMP CARE'), types: [...new Set(users.map(c => c.camp_type_name || ''))], read: cs.length > 0, first: row(1), second: row(2),
         kind: uk.length === 1 && uk[0] ? kindOf(users[0].camp_type_name, g.id, kinds) : null });
     });
   });
@@ -238,7 +241,8 @@ async function loadGym(gym, win, rules, kinds) {
       child: k, amounts: days.map(d => { const x = mine.find(y => y.child_number === k && y.days === d); return x && x.amount != null ? Number(x.amount) : null; }),
     }));
     const users = list.filter(c => c.priceTableId === tid);
-    return { id: tid, schedule: (mine[0] && mine[0].price_table_name) || (camps.find(c => c.price_table_id === tid) || {}).price_table_name || `Price table ${tid}`, campCount: users.length, types: [...new Set(users.map(c => c.type))], days, rows };
+    return { id: tid, schedule: (mine[0] && mine[0].price_table_name) || (camps.find(c => c.price_table_id === tid) || {}).price_table_name || `Price table ${tid}`, campCount: users.length, types: [...new Set(users.map(c => c.type))], days, rows,
+      care: users.length > 0 && camps.filter(c => c.price_table_id === tid).every(c => c.bucket === 'CAMP CARE') };
   });
   return { camps: list, pricing, leftOut: leftOut.map(c => ({ name: c.camp_name, type: c.camp_type_name })), readAt: reads && reads[0] ? reads[0].finished_at : null,
     kids: kidsErr ? null : kids };
@@ -354,7 +358,8 @@ function CampDetail({ c, groups }) {
   );
 }
 
-export default function AdminCampData({ gyms = [] }) {
+// canEdit = Admin only (shows Early bird settings); the /camps page managers get never passes it
+export default function AdminCampData({ gyms = [], canEdit = false }) {
   const sorted = useMemo(() => [...gyms].sort((a, b) => (a.id || '').localeCompare(b.id || '')), [gyms]);
   // ?gym=MGC (or ?gym=prices / ?gym=links) in the address opens on that view - the link the Copy link button makes
   const [current, setCurrent] = useState(() => {
@@ -373,16 +378,18 @@ export default function AdminCampData({ gyms = [] }) {
     let alive = true;
     (async () => {
       try {
-        const [{ data: std, error: e1 }, { data: rules, error: e2 }, { data: groups, error: e3 }, { data: kinds, error: e4 }] = await Promise.all([
+        const [{ data: std, error: e1 }, { data: rules, error: e2 }, { data: groups, error: e3 }, { data: kinds, error: e4 }, { data: early, error: e5 }] = await Promise.all([
           supabase.from('camp_audit_standards').select('id, settings'),
           supabase.from('event_type_mappings').select('*'),
           supabase.from('camp_setting_groups').select('*').order('sort'),
           supabase.from('camp_kind_rules').select('*').order('sort'),
+          supabase.from('camp_early_bird').select('*').order('sort'),
         ]);
         if (e1 || e2 || e3 || e4) throw new Error((e1 || e2 || e3 || e4).message);
         const withWin = (std || []).filter(s => s.settings && Array.isArray(s.settings.window) && s.settings.window[0]);
         if (!withWin.length) throw new Error('The Summer Camp Standards have no summer dates (camp_audit_standards).');
-        if (alive) setBase({ win: withWin[withWin.length - 1].settings.window, stdId: withWin[withWin.length - 1].id, rules: rules || [], groups: groups || [], kinds: kinds || [] });
+        if (alive) setBase({ win: withWin[withWin.length - 1].settings.window, stdId: withWin[withWin.length - 1].id, rules: rules || [], groups: groups || [], kinds: kinds || [],
+          early: early || [], earlyError: e5 ? e5.message : null });   // not readable -> regular prices still show, and the page says so
       } catch (e) { if (alive) setError(e.message); }
     })();
     return () => { alive = false; };
@@ -500,7 +507,8 @@ export default function AdminCampData({ gyms = [] }) {
           )}
           {master && !allData && !error && <div className="cdt-sheet"><p className="cdt-note">Loading every gym…</p></div>}
           {master && allData && allData.error && <div className="cdt-err">Could not load every gym: {allData.error}</div>}
-          {current === PRICES && allData && !allData.error && <MasterPrices all={allData} gyms={sorted} />}
+          {current === PRICES && allData && !allData.error && <MasterPrices all={allData} gyms={sorted} early={base.early} earlyError={base.earlyError}
+            onEarly={canEdit ? (rows) => setBase(x => ({ ...x, early: rows })) : null} />}
           {current === LINKS && allData && !allData.error && <MasterLinks all={allData} gyms={sorted} />}
           {gym && (
             <section className="cdt-band">
@@ -517,14 +525,14 @@ export default function AdminCampData({ gyms = [] }) {
           )}
           {gym && (!d || d.loading) && !error && <div className="cdt-sheet"><p className="cdt-note">Loading {gym ? gym.id : ''} camps…</p></div>}
           {d && d.error && <div className="cdt-err">Could not load {gym.id}: {d.error}</div>}
-          {d && d.camps && <GymSheet d={d} filter={filter} setFilter={setFilter} open={open} toggle={toggle} gymId={gym.id} groups={base.groups} />}
+          {d && d.camps && <GymSheet d={d} filter={filter} setFilter={setFilter} open={open} toggle={toggle} gymId={gym.id} groups={base.groups} early={base.early} earlyError={base.earlyError} />}
         </main>
       </div>
     </div>
   );
 }
 
-function GymSheet({ d, filter, setFilter, open, toggle, gymId, groups }) {
+function GymSheet({ d, filter, setFilter, open, toggle, gymId, groups, early, earlyError }) {
   const { camps, pricing, leftOut } = d;
   const [toast, toastEl] = useToast();
   const N = camps.length; const today = todayIso();
@@ -604,10 +612,16 @@ function GymSheet({ d, filter, setFilter, open, toggle, gymId, groups }) {
       </div>
 
       <div className="cdt-sec"><div className="cdt-sec-h"><h3>Price tables</h3></div>
+        {earlyError && <div className="cdt-err">Early bird prices could not load: {earlyError}</div>}
         <div className="cdt-ptgrid">{pricing.map(p => (
           <div key={p.id}><h4>{p.schedule}</h4><p className="cdt-note">{p.campCount} camp{p.campCount === 1 ? '' : 's'} · {p.types.join(', ')} · sibling: {sibText(p)}</p>
             <div className="cdt-tablewrap"><table><thead><tr><th>Days</th>{p.days.map(x => <th key={x} className="cdt-num">{x}</th>)}</tr></thead><tbody>
               {p.rows.map(r => <tr key={r.child}><td><b>{childLabel(r.child)}</b></td>{r.amounts.map((a, i) => (a == null ? <td key={i} className="cdt-num cdt-blankcell">blank</td> : <td key={i} className="cdt-num">{money(a)}</td>))}</tr>)}
+              {isMainCamp(p.care, [p.schedule, ...p.types], early) && activeSales(early).map(s => (
+                <React.Fragment key={s.id}>
+                  <tr className="cdt-ebhead"><td colSpan={p.days.length + 1}>{s.label}</td></tr>
+                  {p.rows.map(r => <tr key={r.child} className="cdt-eb"><td><b>{childLabel(r.child)}</b></td>{r.amounts.map((a, i) => (a == null ? <td key={i} className="cdt-num cdt-blankcell">blank</td> : <td key={i} className="cdt-num">{money(salePrice(a, s.percent))}</td>))}</tr>)}
+                </React.Fragment>))}
             </tbody></table></div></div>))}</div>
       </div>
 
@@ -679,7 +693,7 @@ function priceFacts(t) {
   return { day, week, saves, sib, sibWeek: s.length >= 5 ? s[4] : null, odd, same4: week != null && f[3] === week && saves > 0, long: f.length > 5 ? f.length : 0, short: f.length && f.length < 5 ? f.length : 0 };
 }
 
-function MasterPrices({ all, gyms }) {
+function MasterPrices({ all, gyms, early, earlyError, onEarly }) {
   const [pf, setPf] = useState('all');
   const [toast, toastEl] = useToast();
   const tables = all.tables;
@@ -687,13 +701,23 @@ function MasterPrices({ all, gyms }) {
   const kindNames = [...new Set(tables.filter(t => t.kind).map(t => t.kind.kind))];
   const list = tables.filter(t => pf === 'all' || (pf.startsWith('kind:') ? t.kind && t.kind.kind === pf.slice(5) : kind(t) === pf));
   const n = (k) => tables.filter(t => kind(t) === k).length;
+  // Early bird: one line per percent under each main camp's price table (full, half, gym, ninja - not care or add-ons)
+  const main = (t) => isMainCamp(t.care, [t.name, ...t.types], early);
+  const sales = activeSales(early);
+  const saleLines = (t) => (t.read && main(t) ? sales.map(s => {
+    const x = priceFacts(t); const off = (v) => salePrice(v, s.percent); const week = off(x.week);
+    return { id: s.id, label: s.label, days: [0, 1, 2, 3].map(i => off((t.first || [])[i])), week,
+      saves: week == null ? null : r2(x.week - week), sibWeek: x.sib.endsWith('off') ? off(x.sibWeek) : null };
+  }) : []);
   const missing = gyms.filter(g => !tables.some(t => t.gym === g.id));
   const cell = (v, i) => (v == null ? <td key={i} className="cdt-num">—</td> : <td key={i} className="cdt-num">{money(v)}</td>);
   const copyList = async () => {
     const H = ['Gym', 'Price table', 'Camps', '1 day', '2 days', '3 days', '4 days', '5 days (week)', 'Week saves', '2nd child', 'Look at'];
-    const R = list.map(t => { const x = priceFacts(t); const f = t.first || [];
-      return [t.gym, t.name, t.camps, ...[0, 1, 2, 3].map(i => (f[i] == null ? '' : money(f[i]))), x.week == null ? '' : money(x.week),
-        x.saves == null ? '' : x.saves > 0 ? `${money(x.saves)} off` : 'No break', x.sib, x.odd.join(' ')]; });
+    const R = list.flatMap(t => { const x = priceFacts(t); const f = t.first || [];
+      return [[t.gym, t.name, t.camps, ...[0, 1, 2, 3].map(i => (f[i] == null ? '' : money(f[i]))), x.week == null ? '' : money(x.week),
+        x.saves == null ? '' : x.saves > 0 ? `${money(x.saves)} off` : 'No break', x.sib, x.odd.join(' ')],
+      ...saleLines(t).map(s => [t.gym, `${t.name} - ${s.label}`, t.camps, ...s.days.map(money), money(s.week),
+        s.saves == null ? '' : `${money(s.saves)} less than the regular week`, s.sibWeek == null ? '' : `week: ${money(s.sibWeek)}`, ''])]; });
     const html = `<table style="border-collapse:collapse;"><tr>${H.map(h => `<th style="${XH}">${h}</th>`).join('')}</tr>${R.map(r => `<tr>${r.map(c => `<td style="${XT}">${escH(c)}</td>`).join('')}</tr>`).join('')}</table>`;
     toast((await copyRich(html, [H, ...R].map(r => r.join('\t')).join('\n'))) ? 'Price list copied' : 'Could not copy', false);
   };
@@ -701,9 +725,9 @@ function MasterPrices({ all, gyms }) {
   return (
     <div className="cdt-sec">
       <div className="cdt-sec-h cdt-sec-hrow"><h3>Every price table <span className="cdt-n">· {list.length}</span></h3><button type="button" className="cdt-ghost" onClick={copyList}>Copy list</button></div>
-      <div className="cdt-howto"><b>How to read it.</b> 1 to 4 days is what a parent pays picking single days. <b>5 days is the week price.</b> "Week saves" is
-        5 single days minus the week price. A week that costs less than 5 single days is the gym's price break, not an error (Kim 11/11: "The per day price is
-        higher and then they get a price break on a full week."). "No break" means the week is exactly 5 single days.</div>
+      <div className="cdt-howto"><b>Week saves</b> = 5 single days minus the week price.{sales.length > 0 && <> <b>Early bird</b> = main camps only.</>}</div>
+      {earlyError && <div className="cdt-err">Early bird prices could not load: {earlyError}</div>}
+      {onEarly && !earlyError && <EarlyBirdSettings rows={early} onChange={onEarly} />}
       <div className="cdt-chips" role="group" aria-label="Show">
         <button type="button" className="cdt-chip" aria-pressed={pf === 'all'} onClick={() => setPf('all')}>All tables <span>{tables.length}</span></button>
         <button type="button" className="cdt-chip" aria-pressed={pf === 'camp'} onClick={() => setPf('camp')}>Camp <span>{n('camp')}</span></button>
@@ -713,7 +737,7 @@ function MasterPrices({ all, gyms }) {
       <div className="cdt-tablewrap" style={{ marginTop: 12 }}><table className="cdt-pl">
         <thead><tr><th>Gym</th><th>Price table</th><th className="cdt-num">1 day</th><th className="cdt-num">2 days</th><th className="cdt-num">3 days</th><th className="cdt-num">4 days</th><th className="cdt-num">5 days (week)</th><th>Week saves</th><th>2nd child</th><th>Look at</th></tr></thead>
         <tbody>{list.map(t => { const x = priceFacts(t); const f = t.first || []; const first = t.gym !== last; last = t.gym; return (
-          <tr key={`${t.gym}:${t.id}`} className={first ? 'first' : ''}>
+          <React.Fragment key={`${t.gym}:${t.id}`}><tr className={first ? 'first' : ''}>
             {first ? <GymCell g={t.gym} gyms={gyms} /> : <td className="cdt-g" style={{ '--g': brandOf(gyms.find(y => y.id === t.gym)).main }} />}
             <td>{t.kind && <><KindTag k={t.kind} /> </>}<b>{t.name}</b><small>{t.camps} camp{t.camps === 1 ? '' : 's'} use it{!t.read ? ' · price table not read yet' : ''}{x.long ? ` · table goes to ${x.long} days: ${money(f[f.length - 1])}` : ''}{x.short ? ` · ${x.short}-day table, no 5-day price` : ''}</small></td>
             {[0, 1, 2, 3].map(i => cell(f[i], i))}
@@ -721,7 +745,18 @@ function MasterPrices({ all, gyms }) {
             <td>{x.saves == null ? '—' : x.saves > 0 ? <span className="cdt-su on">{money(x.saves)} off</span> : <span className="cdt-su week">No break</span>}</td>
             <td>{x.sib}{x.sibWeek != null && x.sib.endsWith('off') && <small>week: {money(x.sibWeek)}</small>}</td>
             <td className="cdt-look">{x.odd.map((o, i) => <div key={i}>{o}</div>)}</td>
-          </tr>); })}</tbody>
+          </tr>
+          {saleLines(t).map(s => (
+            <tr key={s.id} className="cdt-eb">
+              <td className="cdt-g" style={{ '--g': brandOf(gyms.find(y => y.id === t.gym)).main }} />
+              <td><b>{s.label}</b></td>
+              {s.days.map((v, i) => cell(v, i))}
+              <td className="cdt-num cdt-wk">{s.week == null ? '—' : money(s.week)}</td>
+              <td>{s.saves == null ? '—' : <b>{money(s.saves)} less</b>}</td>
+              <td>{s.sibWeek != null && <small>week: {money(s.sibWeek)}</small>}</td>
+              <td />
+            </tr>))}
+          </React.Fragment>); })}</tbody>
       </table></div>
       <p className="cdt-note">{list.length} of {tables.length} price tables shown · {list.reduce((a, t) => a + (t.camps || 0), 0)} summer camps use them. Read live from each gym's iClass price table at its last sync.
         "Look at" lists a box that does not match the rest of its own table.{missing.length ? ` No summer camp price table read for: ${missing.map(g => g.id).join(', ')}.` : ''}</p>
@@ -856,7 +891,7 @@ const CSS = `
 .cdt-blankcell{color:var(--bad);font-weight:800}
 .cdt-mx td,.cdt-mx th{text-align:center;padding:6px 8px}.cdt-mx td:first-child,.cdt-mx th:first-child{text-align:left;white-space:nowrap}
 .cdt-mx .ok{background:#c8f0d9;font-weight:800;cursor:pointer}.cdt-mx .two{background:#ffe2a8;font-weight:800;cursor:pointer}.cdt-mx .none{background:var(--bad);color:#fff;font-weight:800}
-.cdt-ptgrid{display:grid;grid-template-columns:repeat(auto-fit,minmax(320px,1fr));gap:14px}.cdt-ptgrid h4{font-weight:800;font-size:15px;margin:0 0 2px}
+.cdt-ptgrid{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(400px,100%),1fr));gap:14px}.cdt-ptgrid h4{font-weight:800;font-size:15px;margin:0 0 2px}
 .cdt-ptgrid > div{background:var(--tint);border-radius:12px;padding:12px;box-shadow:var(--sh2);border-top:5px solid var(--brand);min-width:0}
 .cdt-chips{display:flex;flex-wrap:wrap;gap:8px}
 .cdt-chip{flex:1 1 auto;background:var(--tint);color:var(--ink);border:2px solid color-mix(in srgb,var(--brand) 25%,#cfd6e2);border-radius:999px;padding:7px 14px;font-weight:700;font-size:14px;cursor:pointer;box-shadow:var(--sh1)}
@@ -941,7 +976,19 @@ const CSS = `
 .cdt-pl td small,.cdt-lk td small{display:block;font-size:12px;font-weight:700;color:var(--muted);margin-top:2px}
 .cdt-lk td small{font-weight:600;word-break:break-all}
 .cdt-pl tr.first td{border-top:3px solid var(--line)}
-.cdt-pl tbody tr:nth-child(even) td:not(.cdt-wk){background:var(--zebra)}
+/* Price numbers sit in the middle of their box, both ways (Jayme 2026-12-29) */
+.cdt-pl .cdt-num,.cdt-ptgrid .cdt-num{text-align:center!important}.cdt-pl td,.cdt-pl th,.cdt-ptgrid td,.cdt-ptgrid th{vertical-align:middle}
+.cdt-ptgrid th,.cdt-ptgrid td{padding:8px 6px;white-space:nowrap}
+/* Early bird lines + settings (camp_early_bird) */
+.cdt tr.cdt-eb td,.cdt-pl tr.cdt-eb td.cdt-wk{background:#fff3cf}.cdt-pl tr.cdt-eb td:nth-child(2){padding-left:24px}
+.cdt tr.cdt-ebhead td{background:#ffd978;color:#14181f;font-weight:800}
+.cdt-ebset{background:var(--sheet);border:1px solid var(--line);border-left:5px solid #e0a100;border-radius:8px;box-shadow:var(--sh1);margin-bottom:12px;padding:10px 12px}
+.cdt-ebset summary{cursor:pointer;font-weight:800}
+.cdt-ebrow,.cdt-ebrow form{display:flex;flex-wrap:wrap;align-items:center;gap:8px}.cdt-ebrow{margin-top:10px}
+.cdt-ebrow input[type=number],.cdt-ebrow input[type=text]{border:2px solid var(--line);border-radius:8px;padding:5px 8px;width:84px}
+.cdt-ebitem{display:inline-flex;align-items:center;gap:6px;background:#fff3cf;border:1px solid #e0a100;border-radius:999px;padding:4px 10px;font-weight:700;font-size:13px}
+.cdt-ebitem label{cursor:pointer}.cdt-ebitem button{border:0;background:none;color:var(--bad);font-weight:800;cursor:pointer}
+.cdt-ebitem.off{background:var(--soft);border-color:var(--line);color:var(--muted)}.cdt-ebitem.off label{text-decoration:line-through}
 .cdt-lk tbody tr:nth-child(even) td{background:var(--zebra)}
 .cdt-pl td.cdt-wk{font-weight:800;background:#c8f0d9}
 .cdt-look,.cdt-why{color:var(--bad);font-weight:700;font-size:13px}.cdt-why{min-width:180px}

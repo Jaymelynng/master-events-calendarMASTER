@@ -678,7 +678,7 @@ export default function AdminDashboard({
       {/* Content Area */}
       <div className={`${activeTab === 'campdata' ? 'max-w-none' : 'max-w-7xl'} mx-auto px-3 sm:px-6 lg:px-8 py-4 sm:py-6`}>
         {activeTab === 'campdata' && (
-          <AdminCampData gyms={gyms} />
+          <AdminCampData gyms={gyms} canEdit />
         )}
 
         {activeTab === 'audit' && (
